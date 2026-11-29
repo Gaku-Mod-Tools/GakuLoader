@@ -24,7 +24,8 @@ StringChars stringChars = nullptr;
 
 // Signatures include IL2CPP's hidden MethodInfo argument, as in current Unity 6
 // Localify. Deliberately do not invoke the original official diagnostic sink.
-void CaptureLog(int type, int, void* text, void*, void*) {
+void CaptureLog(int type, int option, void* text, void* context, void* methodInfo) {
+    NotifyDiagnosticLogObservers(type, option, text, context, methodInfo);
     const auto count = messages.fetch_add(1, std::memory_order_relaxed) + 1;
     if (count > 64) return; // bounded private detail, counts continue
     char utf8[4096]{};

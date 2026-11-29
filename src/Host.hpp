@@ -141,6 +141,8 @@ GakuStatus ReleaseHostHook(void* target);
 // leaves hook leases to DisableOwnedHooksForExit's single batched disable.
 void BeginExitTeardown();
 void DisableOwnedHooksForExit();
+void NotifyDiagnosticLogObservers(int32_t logType, int32_t logOption,
+    void* il2cppMessage, void* il2cppContext, void* methodInfo);
 bool CanShutdownOnCurrentThread();
 // Non-blocking snapshot for QuitGuard: never acquires callback/service gates.
 void LogShutdownProgress();

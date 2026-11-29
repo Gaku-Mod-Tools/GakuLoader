@@ -73,6 +73,7 @@
 
   <ItemGroup>
     <ClInclude Include="include\GakuPlugin.h" />
+    <ClInclude Include="include\GakuSharedHooks.h" />
     <ClInclude Include="include\GakuPluginMetadata.h" />
     <ClInclude Include="include\GakuWebPanel.h" />
     <ClInclude Include="include\GakuFileDrop.h" />

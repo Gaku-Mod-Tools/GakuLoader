@@ -17,20 +17,25 @@
 #include "Trace.hpp"
 #include "CrashTrace.hpp"
 #include "GakuProcessLifetimeHooks.h"
+#include "GakuSharedHooks.h"
 #include "GakuLifecycle.h"
 #include "PluginPaths.hpp"
 #include "PluginMetadata.hpp"
 #include "LanguageSettings.hpp"
 #include <minhook.h>
+#include <dxgi1_2.h>
+#include <d3d11.h>
 #include <cstdio>
 #include <cstdarg>
 #include <atomic>
 #include <algorithm>
+#include <array>
 #include <cwctype>
 #include <deque>
 #include <map>
 #include <memory>
 #include <mutex>
+#include <utility>
 #include <cstring>
 
 namespace GakuLoader {
@@ -58,6 +63,299 @@ std::map<std::string, RegisteredService> g_services;
 std::map<void*, HookLease> g_hooks;
 std::deque<QueuedTask> g_tasks;
 bool g_initialized = false, g_activated = false;
+
+namespace {
+constexpr size_t kMaxSwapChainSlots = 16;
+enum class SwapChainKind : size_t { Present = 0, ResizeBuffers = 1, Present1 = 2, Count = 3 };
+
+using SwapPresentFn = HRESULT(STDMETHODCALLTYPE*)(IDXGISwapChain*, UINT, UINT);
+using SwapResizeBuffersFn = HRESULT(STDMETHODCALLTYPE*)(IDXGISwapChain*, UINT, UINT, UINT, DXGI_FORMAT, UINT);
+using SwapPresent1Fn = HRESULT(STDMETHODCALLTYPE*)(IDXGISwapChain1*, UINT, UINT, const DXGI_PRESENT_PARAMETERS*);
+
+struct SwapChainSlot {
+    PluginOwner* owner{nullptr};
+    void* detour{nullptr};
+    bool enabled{false};
+    bool overlayTail{false};
+    bool processLifetime{false};
+};
+
+struct SwapChainChannel {
+    void* target{nullptr};
+    void* realOriginal{nullptr};
+    bool hookCreated{false};
+    bool hookEnabled{false};
+    std::array<SwapChainSlot, kMaxSwapChainSlots> slots{};
+    std::array<uint8_t, kMaxSwapChainSlots> order{};
+    uint8_t orderCount{0};
+};
+
+struct SwapChainSnapshot {
+    uint8_t count{0};
+    std::array<uint8_t, kMaxSwapChainSlots> slotIds{};
+    std::array<void*, kMaxSwapChainSlots> detours{};
+    void* realOriginal{nullptr};
+};
+
+template <size_t KindIndex>
+inline thread_local SwapChainSnapshot tl_swapChainSnapshot{};
+
+std::array<SwapChainChannel, static_cast<size_t>(SwapChainKind::Count)> g_swapChannels{};
+SRWLOCK g_swapChainLock = SRWLOCK_INIT;
+std::once_flag g_swapChainProbeOnce;
+
+template <size_t KindIndex>
+struct ScopedSwapChainSnapshot {
+    SwapChainSnapshot previous;
+    explicit ScopedSwapChainSnapshot(const SwapChainSnapshot& current)
+        : previous(tl_swapChainSnapshot<KindIndex>) {
+        tl_swapChainSnapshot<KindIndex> = current;
+    }
+    ~ScopedSwapChainSnapshot() {
+        tl_swapChainSnapshot<KindIndex> = previous;
+    }
+};
+
+SwapChainSnapshot CaptureSwapChainSnapshot(size_t kindIndex) {
+    SwapChainSnapshot snap{};
+    AcquireSRWLockShared(&g_swapChainLock);
+    const auto& ch = g_swapChannels[kindIndex];
+    snap.realOriginal = ch.realOriginal;
+    snap.count = ch.orderCount;
+    for (uint8_t i = 0; i < ch.orderCount; ++i) {
+        const uint8_t slotId = ch.order[i];
+        snap.slotIds[i] = slotId;
+        snap.detours[i] = ch.slots[slotId].detour;
+    }
+    ReleaseSRWLockShared(&g_swapChainLock);
+    return snap;
+}
+
+void* NextSwapChainTarget(const SwapChainSnapshot& snap, uint8_t currentSlotId) {
+    for (uint8_t i = 0; i < snap.count; ++i) {
+        if (snap.slotIds[i] == currentSlotId) {
+            return (i + 1 < snap.count) ? snap.detours[i + 1] : snap.realOriginal;
+        }
+    }
+    return snap.realOriginal;
+}
+
+HRESULT STDMETHODCALLTYPE RootSwapPresent(IDXGISwapChain* chain, UINT sync, UINT flags) {
+    const auto snap = CaptureSwapChainSnapshot(static_cast<size_t>(SwapChainKind::Present));
+    ScopedSwapChainSnapshot<static_cast<size_t>(SwapChainKind::Present)> scope(snap);
+    void* entry = snap.count > 0 ? snap.detours[0] : snap.realOriginal;
+    return entry ? reinterpret_cast<SwapPresentFn>(entry)(chain, sync, flags) : E_FAIL;
+}
+
+HRESULT STDMETHODCALLTYPE RootSwapResizeBuffers(
+    IDXGISwapChain* chain, UINT count, UINT width, UINT height, DXGI_FORMAT format, UINT flags) {
+    const auto snap = CaptureSwapChainSnapshot(static_cast<size_t>(SwapChainKind::ResizeBuffers));
+    ScopedSwapChainSnapshot<static_cast<size_t>(SwapChainKind::ResizeBuffers)> scope(snap);
+    void* entry = snap.count > 0 ? snap.detours[0] : snap.realOriginal;
+    return entry ? reinterpret_cast<SwapResizeBuffersFn>(entry)(chain, count, width, height, format, flags) : E_FAIL;
+}
+
+HRESULT STDMETHODCALLTYPE RootSwapPresent1(
+    IDXGISwapChain1* chain, UINT sync, UINT flags, const DXGI_PRESENT_PARAMETERS* params) {
+    const auto snap = CaptureSwapChainSnapshot(static_cast<size_t>(SwapChainKind::Present1));
+    ScopedSwapChainSnapshot<static_cast<size_t>(SwapChainKind::Present1)> scope(snap);
+    void* entry = snap.count > 0 ? snap.detours[0] : snap.realOriginal;
+    return entry ? reinterpret_cast<SwapPresent1Fn>(entry)(chain, sync, flags, params) : E_FAIL;
+}
+
+template <size_t Slot>
+HRESULT STDMETHODCALLTYPE PresentChainStub(IDXGISwapChain* chain, UINT sync, UINT flags) {
+    const auto& snap = tl_swapChainSnapshot<static_cast<size_t>(SwapChainKind::Present)>;
+    void* next = NextSwapChainTarget(snap, static_cast<uint8_t>(Slot));
+    return next ? reinterpret_cast<SwapPresentFn>(next)(chain, sync, flags) : E_FAIL;
+}
+
+template <size_t Slot>
+HRESULT STDMETHODCALLTYPE ResizeBuffersChainStub(
+    IDXGISwapChain* chain, UINT count, UINT width, UINT height, DXGI_FORMAT format, UINT flags) {
+    const auto& snap = tl_swapChainSnapshot<static_cast<size_t>(SwapChainKind::ResizeBuffers)>;
+    void* next = NextSwapChainTarget(snap, static_cast<uint8_t>(Slot));
+    return next ? reinterpret_cast<SwapResizeBuffersFn>(next)(chain, count, width, height, format, flags) : E_FAIL;
+}
+
+template <size_t Slot>
+HRESULT STDMETHODCALLTYPE Present1ChainStub(
+    IDXGISwapChain1* chain, UINT sync, UINT flags, const DXGI_PRESENT_PARAMETERS* params) {
+    const auto& snap = tl_swapChainSnapshot<static_cast<size_t>(SwapChainKind::Present1)>;
+    void* next = NextSwapChainTarget(snap, static_cast<uint8_t>(Slot));
+    return next ? reinterpret_cast<SwapPresent1Fn>(next)(chain, sync, flags, params) : E_FAIL;
+}
+
+template <size_t... Is>
+std::array<void*, kMaxSwapChainSlots> MakePresentStubs(std::index_sequence<Is...>) {
+    return { reinterpret_cast<void*>(&PresentChainStub<Is>)... };
+}
+template <size_t... Is>
+std::array<void*, kMaxSwapChainSlots> MakeResizeStubs(std::index_sequence<Is...>) {
+    return { reinterpret_cast<void*>(&ResizeBuffersChainStub<Is>)... };
+}
+template <size_t... Is>
+std::array<void*, kMaxSwapChainSlots> MakePresent1Stubs(std::index_sequence<Is...>) {
+    return { reinterpret_cast<void*>(&Present1ChainStub<Is>)... };
+}
+
+void* SwapChainStubFor(size_t kindIndex, size_t slotIndex) {
+    static const auto kPresentStubs = MakePresentStubs(std::make_index_sequence<kMaxSwapChainSlots>{});
+    static const auto kResizeStubs = MakeResizeStubs(std::make_index_sequence<kMaxSwapChainSlots>{});
+    static const auto kPresent1Stubs = MakePresent1Stubs(std::make_index_sequence<kMaxSwapChainSlots>{});
+    switch (kindIndex) {
+        case static_cast<size_t>(SwapChainKind::Present): return kPresentStubs[slotIndex];
+        case static_cast<size_t>(SwapChainKind::ResizeBuffers): return kResizeStubs[slotIndex];
+        case static_cast<size_t>(SwapChainKind::Present1): return kPresent1Stubs[slotIndex];
+        default: return nullptr;
+    }
+}
+
+void* SwapChainRootDetourFor(size_t kindIndex) {
+    switch (kindIndex) {
+        case static_cast<size_t>(SwapChainKind::Present): return reinterpret_cast<void*>(&RootSwapPresent);
+        case static_cast<size_t>(SwapChainKind::ResizeBuffers): return reinterpret_cast<void*>(&RootSwapResizeBuffers);
+        case static_cast<size_t>(SwapChainKind::Present1): return reinterpret_cast<void*>(&RootSwapPresent1);
+        default: return nullptr;
+    }
+}
+
+bool MayBeSwapChainTarget(void* target) {
+    if (!target) return false;
+    HMODULE dxgiMod = GetModuleHandleW(L"dxgi.dll");
+    HMODULE d3d11Mod = GetModuleHandleW(L"d3d11.dll");
+    if (!dxgiMod || !d3d11Mod) return false;
+    HMODULE targetMod = nullptr;
+    if (!GetModuleHandleExW(GET_MODULE_HANDLE_EX_FLAG_FROM_ADDRESS | GET_MODULE_HANDLE_EX_FLAG_UNCHANGED_REFCOUNT,
+            reinterpret_cast<LPCWSTR>(target), &targetMod)) {
+        return false;
+    }
+    return targetMod == dxgiMod || targetMod == d3d11Mod;
+}
+
+void ProbeSwapChainTargetsOnce() {
+    std::call_once(g_swapChainProbeOnce, []() {
+        HMODULE d3d11Mod = GetModuleHandleW(L"d3d11.dll");
+        if (!d3d11Mod) return;
+        const auto createFn = reinterpret_cast<PFN_D3D11_CREATE_DEVICE_AND_SWAP_CHAIN>(
+            GetProcAddress(d3d11Mod, "D3D11CreateDeviceAndSwapChain"));
+        if (!createFn) return;
+        HWND hwnd = CreateWindowExW(0, L"STATIC", L"", WS_OVERLAPPEDWINDOW,
+            0, 0, 8, 8, nullptr, nullptr, GetModuleHandleW(nullptr), nullptr);
+        if (!hwnd) return;
+        DXGI_SWAP_CHAIN_DESC desc{};
+        desc.BufferCount = 1;
+        desc.BufferDesc.Width = 8;
+        desc.BufferDesc.Height = 8;
+        desc.BufferDesc.Format = DXGI_FORMAT_R8G8B8A8_UNORM;
+        desc.BufferUsage = DXGI_USAGE_RENDER_TARGET_OUTPUT;
+        desc.OutputWindow = hwnd;
+        desc.SampleDesc.Count = 1;
+        desc.Windowed = TRUE;
+        desc.SwapEffect = DXGI_SWAP_EFFECT_DISCARD;
+        IDXGISwapChain* chain = nullptr;
+        ID3D11Device* device = nullptr;
+        ID3D11DeviceContext* context = nullptr;
+        D3D_FEATURE_LEVEL level = D3D_FEATURE_LEVEL_11_0;
+        const D3D_FEATURE_LEVEL levels[] = { D3D_FEATURE_LEVEL_11_0, D3D_FEATURE_LEVEL_10_0 };
+        HRESULT hr = createFn(nullptr, D3D_DRIVER_TYPE_HARDWARE, nullptr, 0, levels, 2,
+            D3D11_SDK_VERSION, &desc, &chain, &device, &level, &context);
+        if (FAILED(hr) || !chain) {
+            hr = createFn(nullptr, D3D_DRIVER_TYPE_WARP, nullptr, 0, levels, 2,
+                D3D11_SDK_VERSION, &desc, &chain, &device, &level, &context);
+        }
+        if (SUCCEEDED(hr) && chain) {
+            void* const* vtable = *reinterpret_cast<void* const* const*>(chain);
+            void* presentPtr = vtable[8];
+            void* resizePtr = vtable[13];
+            void* present1Ptr = nullptr;
+            IDXGISwapChain1* chain1 = nullptr;
+            if (SUCCEEDED(chain->QueryInterface(__uuidof(IDXGISwapChain1), reinterpret_cast<void**>(&chain1))) && chain1) {
+                void* const* vtable1 = *reinterpret_cast<void* const* const*>(chain1);
+                present1Ptr = vtable1[22];
+                chain1->Release();
+            }
+            AcquireSRWLockExclusive(&g_swapChainLock);
+            g_swapChannels[static_cast<size_t>(SwapChainKind::Present)].target = presentPtr;
+            g_swapChannels[static_cast<size_t>(SwapChainKind::ResizeBuffers)].target = resizePtr;
+            g_swapChannels[static_cast<size_t>(SwapChainKind::Present1)].target = present1Ptr;
+            ReleaseSRWLockExclusive(&g_swapChainLock);
+        }
+        if (chain) chain->Release();
+        if (context) context->Release();
+        if (device) device->Release();
+        DestroyWindow(hwnd);
+    });
+}
+
+bool FindSwapChainChannel(void* target, size_t& outKindIndex) {
+    if (!target) return false;
+    AcquireSRWLockShared(&g_swapChainLock);
+    for (size_t i = 0; i < g_swapChannels.size(); ++i) {
+        if (g_swapChannels[i].target == target) {
+            ReleaseSRWLockShared(&g_swapChainLock);
+            outKindIndex = i;
+            return true;
+        }
+    }
+    ReleaseSRWLockShared(&g_swapChainLock);
+    return false;
+}
+
+void RebuildSwapChainOrderLocked(SwapChainChannel& ch) {
+    ch.orderCount = 0;
+    for (uint8_t i = 0; i < kMaxSwapChainSlots; ++i) {
+        if (ch.slots[i].owner && ch.slots[i].enabled && !ch.slots[i].overlayTail) {
+            ch.order[ch.orderCount++] = i;
+        }
+    }
+    for (uint8_t i = 0; i < kMaxSwapChainSlots; ++i) {
+        if (ch.slots[i].owner && ch.slots[i].enabled && ch.slots[i].overlayTail) {
+            ch.order[ch.orderCount++] = i;
+        }
+    }
+}
+
+bool ChannelHasEnabledSlotsLocked(const SwapChainChannel& ch) {
+    return ch.orderCount > 0;
+}
+
+struct DiagnosticLogObserverEntry {
+    PluginOwner* owner{nullptr};
+    void* target{nullptr};
+    GakuDiagnosticLogObserverFn fn{nullptr};
+    void* userData{nullptr};
+};
+SRWLOCK g_logObserverLock = SRWLOCK_INIT;
+std::vector<DiagnosticLogObserverEntry> g_logObservers;
+
+void NoopDiagnosticLogSink(int32_t, int32_t, void*, void*, void*) {}
+
+struct InputCaptureProbeEntry {
+    PluginOwner* owner{nullptr};
+    GakuInputCaptureProbeFn probe{nullptr};
+    void* userData{nullptr};
+};
+std::vector<InputCaptureProbeEntry> g_inputCaptureProbes;
+
+bool AnyExternalOverlayCapturesInput() {
+    std::array<InputCaptureProbeEntry, 8> snapshot{};
+    size_t count = 0;
+    {
+        std::lock_guard<std::mutex> lock(g_servicesMutex);
+        for (const auto& entry : g_inputCaptureProbes) {
+            if (!entry.owner || !entry.owner->accepting || !entry.probe) continue;
+            if (count < snapshot.size()) snapshot[count++] = entry;
+        }
+    }
+    for (size_t i = 0; i < count; ++i) {
+        try {
+            if (snapshot[i].probe(snapshot[i].userData) != 0) return true;
+        } catch (...) {}
+    }
+    return false;
+}
+} // namespace
 std::atomic_bool g_runtimeReady{false};
 std::atomic_bool g_shutdownRequested{false};
 // Published only while holding g_callbacks. The desktop shell must be able to
@@ -347,11 +645,65 @@ GakuStatus Enqueue(void* context, GakuTaskFn callback, void* userData) {
     g_tasks.push_back({owner, callback, userData});
     return GAKU_OK;
 }
+GakuStatus AcquireSwapChainHookLocked(
+    PluginOwner* owner, size_t kindIndex, void* detour, void** original, bool overlayTail, bool processLifetime) {
+    auto& ch = g_swapChannels[kindIndex];
+    int existingIndex = -1;
+    int freeIndex = -1;
+    for (int i = 0; i < static_cast<int>(kMaxSwapChainSlots); ++i) {
+        if (ch.slots[i].owner == owner) { existingIndex = i; break; }
+        if (!ch.slots[i].owner && freeIndex < 0) freeIndex = i;
+    }
+    const int slotIndex = existingIndex >= 0 ? existingIndex : freeIndex;
+    if (slotIndex < 0) return GAKU_E_LIMIT;
+    if (existingIndex >= 0 && ch.slots[slotIndex].enabled) return GAKU_E_CONFLICT;
+    if (!ch.hookCreated) {
+        const auto initialized = MH_Initialize();
+        if (initialized != MH_OK && initialized != MH_ERROR_ALREADY_INITIALIZED) return GAKU_E_INTERNAL;
+        void* trampoline = nullptr;
+        const auto created = MH_CreateHook(ch.target, SwapChainRootDetourFor(kindIndex), &trampoline);
+        if (created == MH_ERROR_ALREADY_CREATED) return GAKU_E_CONFLICT;
+        if (created != MH_OK) return GAKU_E_INTERNAL;
+        AcquireSRWLockExclusive(&g_swapChainLock);
+        ch.realOriginal = trampoline;
+        ch.hookCreated = true;
+        ReleaseSRWLockExclusive(&g_swapChainLock);
+    }
+    *original = SwapChainStubFor(kindIndex, static_cast<size_t>(slotIndex));
+    {
+        AcquireSRWLockExclusive(&g_swapChainLock);
+        auto& slot = ch.slots[slotIndex];
+        slot.owner = owner;
+        slot.detour = detour;
+        slot.overlayTail = overlayTail;
+        slot.processLifetime = slot.processLifetime || processLifetime;
+        slot.enabled = true;
+        RebuildSwapChainOrderLocked(ch);
+        ReleaseSRWLockExclusive(&g_swapChainLock);
+    }
+    if (!ch.hookEnabled) {
+        if (MH_EnableHook(ch.target) != MH_OK) {
+            AcquireSRWLockExclusive(&g_swapChainLock);
+            ch.slots[slotIndex].enabled = false;
+            if (existingIndex < 0) ch.slots[slotIndex] = {};
+            RebuildSwapChainOrderLocked(ch);
+            ReleaseSRWLockExclusive(&g_swapChainLock);
+            return GAKU_E_INTERNAL;
+        }
+        ch.hookEnabled = true;
+    }
+    return GAKU_OK;
+}
 GakuStatus AcquireHookImpl(void* context, void* target, void* detour, void** original, bool processLifetime) {
     if (!context || !target || !detour || !original) return GAKU_E_INVALID_ARGUMENT;
+    if (MayBeSwapChainTarget(target)) ProbeSwapChainTargetsOnce();
     std::lock_guard<std::mutex> lock(g_servicesMutex);
     auto* owner = static_cast<PluginOwner*>(context);
     if (!owner->accepting) return GAKU_E_SHUTTING_DOWN;
+    size_t swapKindIndex = 0;
+    if (FindSwapChainChannel(target, swapKindIndex)) {
+        return AcquireSwapChainHookLocked(owner, swapKindIndex, detour, original, false, processLifetime);
+    }
     const auto previous = g_hooks.find(target);
     if (previous != g_hooks.end()) {
         auto& lease = previous->second;
@@ -378,9 +730,22 @@ GakuStatus AcquireHook(void* context, void* target, void* detour, void** origina
 }
 GakuStatus AcquireBatch(void* context, uint32_t count, const GakuHookRequest* requests) {
     if (!context || !requests || !count || count > 256) return GAKU_E_INVALID_ARGUMENT;
+    for (uint32_t i = 0; i < count; ++i) {
+        if (requests[i].target && MayBeSwapChainTarget(requests[i].target)) {
+            ProbeSwapChainTargetsOnce();
+            break;
+        }
+    }
     std::lock_guard<std::mutex> lock(g_servicesMutex);
     auto* owner = static_cast<PluginOwner*>(context);
     if (!owner->accepting) return GAKU_E_SHUTTING_DOWN;
+    struct ClassifiedRequest {
+        bool isSwapChain{false};
+        size_t swapKindIndex{0};
+        int slotIndex{-1};
+        bool slotWasNew{false};
+    };
+    std::vector<ClassifiedRequest> classified(count);
     // Validate the whole batch before creating anything or changing outputs.
     for (uint32_t i = 0; i < count; ++i) {
         const auto& r = requests[i];
@@ -388,72 +753,191 @@ GakuStatus AcquireBatch(void* context, uint32_t count, const GakuHookRequest* re
         for (uint32_t j = 0; j < i; ++j)
             if (requests[j].target == r.target || requests[j].original == r.original)
                 return GAKU_E_INVALID_ARGUMENT;
+        if (FindSwapChainChannel(r.target, classified[i].swapKindIndex)) {
+            classified[i].isSwapChain = true;
+            const auto& ch = g_swapChannels[classified[i].swapKindIndex];
+            int existing = -1, freeIdx = -1;
+            for (int s = 0; s < static_cast<int>(kMaxSwapChainSlots); ++s) {
+                if (ch.slots[s].owner == owner) { existing = s; break; }
+                if (!ch.slots[s].owner && freeIdx < 0) freeIdx = s;
+            }
+            const int chosen = existing >= 0 ? existing : freeIdx;
+            if (chosen < 0) return GAKU_E_LIMIT;
+            if (existing >= 0 && ch.slots[chosen].enabled) return GAKU_E_CONFLICT;
+            classified[i].slotIndex = chosen;
+            classified[i].slotWasNew = (existing < 0);
+            continue;
+        }
         const auto found = g_hooks.find(r.target);
         if (found != g_hooks.end() && (found->second.owner != owner ||
             found->second.detour != r.detour || found->second.enabled)) return GAKU_E_CONFLICT;
     }
     const auto initialized = MH_Initialize();
     if (initialized != MH_OK && initialized != MH_ERROR_ALREADY_INITIALIZED) return GAKU_E_INTERNAL;
-    struct Prepared { void* target; void* original; bool created; };
+    struct Prepared { void* target; void* original; bool created; bool isSwapChain; size_t swapKindIndex; };
     std::vector<Prepared> prepared;
     prepared.reserve(count);
     for (uint32_t i = 0; i < count; ++i) {
         const auto& r = requests[i];
+        if (classified[i].isSwapChain) {
+            auto& ch = g_swapChannels[classified[i].swapKindIndex];
+            bool createdNow = false;
+            if (!ch.hookCreated) {
+                void* trampoline = nullptr;
+                const auto status = MH_CreateHook(r.target, SwapChainRootDetourFor(classified[i].swapKindIndex), &trampoline);
+                if (status != MH_OK) {
+                    for (const auto& p : prepared) {
+                        if (p.created) {
+                            MH_RemoveHook(p.target);
+                            if (p.isSwapChain) {
+                                AcquireSRWLockExclusive(&g_swapChainLock);
+                                g_swapChannels[p.swapKindIndex].hookCreated = false;
+                                g_swapChannels[p.swapKindIndex].realOriginal = nullptr;
+                                ReleaseSRWLockExclusive(&g_swapChainLock);
+                            }
+                        }
+                    }
+                    return status == MH_ERROR_ALREADY_CREATED ? GAKU_E_CONFLICT : GAKU_E_INTERNAL;
+                }
+                AcquireSRWLockExclusive(&g_swapChainLock);
+                ch.realOriginal = trampoline;
+                ch.hookCreated = true;
+                ReleaseSRWLockExclusive(&g_swapChainLock);
+                createdNow = true;
+            }
+            void* stub = SwapChainStubFor(classified[i].swapKindIndex, static_cast<size_t>(classified[i].slotIndex));
+            prepared.push_back({r.target, stub, createdNow, true, classified[i].swapKindIndex});
+            continue;
+        }
         const auto found = g_hooks.find(r.target);
         void* original = found == g_hooks.end() ? nullptr : found->second.original;
         if (found == g_hooks.end()) {
             const auto status = MH_CreateHook(r.target, r.detour, &original);
             if (status != MH_OK) {
-                for (const auto& p : prepared) if (p.created) MH_RemoveHook(p.target);
+                for (const auto& p : prepared) {
+                    if (p.created) {
+                        MH_RemoveHook(p.target);
+                        if (p.isSwapChain) {
+                            AcquireSRWLockExclusive(&g_swapChainLock);
+                            g_swapChannels[p.swapKindIndex].hookCreated = false;
+                            g_swapChannels[p.swapKindIndex].realOriginal = nullptr;
+                            ReleaseSRWLockExclusive(&g_swapChainLock);
+                        }
+                    }
+                }
                 return status == MH_ERROR_ALREADY_CREATED ? GAKU_E_CONFLICT : GAKU_E_INTERNAL;
             }
         }
-        prepared.push_back({r.target, original, found == g_hooks.end()});
+        prepared.push_back({r.target, original, found == g_hooks.end(), false, 0});
     }
     // From this point reservations and every trampoline are process-lifetime.
     // Publish *all* originals before enabling the first patched instruction.
+    std::vector<void*> enableTargets;
+    std::vector<size_t> enabledSwapIndices;
+    enableTargets.reserve(count);
     for (uint32_t i = 0; i < count; ++i) {
         const auto& p = prepared[i];
-        if (p.created) g_hooks.emplace(p.target, HookLease{owner, requests[i].detour, p.original, false, false});
         *requests[i].original = p.original;
+        if (p.isSwapChain) {
+            auto& ch = g_swapChannels[p.swapKindIndex];
+            AcquireSRWLockExclusive(&g_swapChainLock);
+            auto& slot = ch.slots[classified[i].slotIndex];
+            slot.owner = owner;
+            slot.detour = requests[i].detour;
+            slot.overlayTail = false;
+            slot.enabled = true;
+            RebuildSwapChainOrderLocked(ch);
+            ReleaseSRWLockExclusive(&g_swapChainLock);
+            enabledSwapIndices.push_back(i);
+            if (!ch.hookEnabled) enableTargets.push_back(p.target);
+        } else {
+            if (p.created) g_hooks.emplace(p.target, HookLease{owner, requests[i].detour, p.original, false, false});
+            enableTargets.push_back(p.target);
+        }
     }
-    // One suspended window for the whole batch. Enabling per target costs a
-    // process-wide freeze each time, which is seconds for a plugin that installs
-    // two hundred detours.
-    std::vector<void*> enableTargets;
-    enableTargets.reserve(count);
-    for (uint32_t i = 0; i < count; ++i) enableTargets.push_back(prepared[i].target);
+    auto rollbackSwapSlots = [&]() {
+        AcquireSRWLockExclusive(&g_swapChainLock);
+        for (size_t idx : enabledSwapIndices) {
+            auto& ch = g_swapChannels[classified[idx].swapKindIndex];
+            auto& slot = ch.slots[classified[idx].slotIndex];
+            slot.enabled = false;
+            if (classified[idx].slotWasNew) slot = {};
+            RebuildSwapChainOrderLocked(ch);
+        }
+        ReleaseSRWLockExclusive(&g_swapChainLock);
+    };
 #if defined(GAKULOADER_TEST_SEAMS)
-    for (uint32_t i = 0; i < count; ++i) {
+    for (uint32_t i = 0; i < static_cast<uint32_t>(enableTargets.size()); ++i) {
         const auto status = g_hookEnableFailure == i + 1 ? MH_ERROR_MEMORY_PROTECT
-                                                        : MH_EnableHook(prepared[i].target);
+                                                        : MH_EnableHook(enableTargets[i]);
         if (status != MH_OK) {
             for (uint32_t j = 0; j < i; ++j) {
-                auto& lease = g_hooks.at(prepared[j].target);
-                const auto disabled = MH_DisableHook(prepared[j].target);
-                if (disabled == MH_OK || disabled == MH_ERROR_DISABLED) lease.enabled = false;
+                const auto disabled = MH_DisableHook(enableTargets[j]);
+                auto found = g_hooks.find(enableTargets[j]);
+                if (found != g_hooks.end() && (disabled == MH_OK || disabled == MH_ERROR_DISABLED))
+                    found->second.enabled = false;
             }
+            rollbackSwapSlots();
             return GAKU_E_INTERNAL;
         }
-        g_hooks.at(prepared[i].target).enabled = true;
+        size_t kindIdx = 0;
+        if (FindSwapChainChannel(enableTargets[i], kindIdx)) {
+            g_swapChannels[kindIdx].hookEnabled = true;
+        } else {
+            g_hooks.at(enableTargets[i]).enabled = true;
+        }
         if (g_hookEnableObserver) g_hookEnableObserver(i + 1);
     }
 #else
-    if (MH_EnableHooks(enableTargets.data(), static_cast<UINT32>(enableTargets.size())) != MH_OK) {
-        for (const auto& p : prepared) {
-            auto& lease = g_hooks.at(p.target);
-            const auto disabled = MH_DisableHook(p.target);
-            if (disabled == MH_OK || disabled == MH_ERROR_DISABLED) lease.enabled = false;
+    if (!enableTargets.empty() &&
+        MH_EnableHooks(enableTargets.data(), static_cast<UINT32>(enableTargets.size())) != MH_OK) {
+        for (void* targetPtr : enableTargets) {
+            const auto disabled = MH_DisableHook(targetPtr);
+            auto found = g_hooks.find(targetPtr);
+            if (found != g_hooks.end() && (disabled == MH_OK || disabled == MH_ERROR_DISABLED))
+                found->second.enabled = false;
         }
+        rollbackSwapSlots();
         return GAKU_E_INTERNAL;
     }
-    for (const auto& p : prepared) g_hooks.at(p.target).enabled = true;
+    for (void* targetPtr : enableTargets) {
+        size_t kindIdx = 0;
+        if (FindSwapChainChannel(targetPtr, kindIdx)) {
+            g_swapChannels[kindIdx].hookEnabled = true;
+        } else {
+            g_hooks.at(targetPtr).enabled = true;
+        }
+    }
 #endif
     return GAKU_OK;
 }
 GakuStatus ReleaseHook(void* context, void* target) {
     if (!context || !target) return GAKU_E_INVALID_ARGUMENT;
     std::lock_guard<std::mutex> lock(g_servicesMutex);
+    size_t swapKindIndex = 0;
+    if (FindSwapChainChannel(target, swapKindIndex)) {
+        auto& ch = g_swapChannels[swapKindIndex];
+        int foundIdx = -1;
+        for (int i = 0; i < static_cast<int>(kMaxSwapChainSlots); ++i) {
+            if (ch.slots[i].owner == context) { foundIdx = i; break; }
+        }
+        if (foundIdx < 0) return GAKU_E_UNAVAILABLE;
+        if (ch.slots[foundIdx].processLifetime && context != &g_hostOwner) return GAKU_E_CONFLICT;
+        bool shouldDisableTarget = false;
+        {
+            AcquireSRWLockExclusive(&g_swapChainLock);
+            ch.slots[foundIdx].enabled = false;
+            RebuildSwapChainOrderLocked(ch);
+            shouldDisableTarget = ch.hookEnabled && !ChannelHasEnabledSlotsLocked(ch);
+            ReleaseSRWLockExclusive(&g_swapChainLock);
+        }
+        if (shouldDisableTarget) {
+            const auto status = MH_DisableHook(target);
+            if (status != MH_OK && status != MH_ERROR_DISABLED) return GAKU_E_INTERNAL;
+            ch.hookEnabled = false;
+        }
+        return GAKU_OK;
+    }
     const auto found = g_hooks.find(target);
     if (found == g_hooks.end()) return GAKU_E_UNAVAILABLE;
     if (found->second.owner != context) return GAKU_E_CONFLICT;
@@ -521,6 +1005,42 @@ void RetireOwner(PluginOwner* owner) {
                 MH_DisableHook(target); lease.enabled = false;
             }
         }
+        g_inputCaptureProbes.erase(
+            std::remove_if(g_inputCaptureProbes.begin(), g_inputCaptureProbes.end(),
+                [owner](const InputCaptureProbeEntry& entry) { return entry.owner == owner; }),
+            g_inputCaptureProbes.end());
+        for (auto& ch : g_swapChannels) {
+            bool changed = false;
+            bool shouldDisableTarget = false;
+            AcquireSRWLockExclusive(&g_swapChainLock);
+            for (auto& slot : ch.slots) {
+                if (slot.owner != owner) continue;
+                if (slot.enabled) {
+                    ++hooksLeft;
+                    if (!slot.processLifetime && !g_exitTeardown.load(std::memory_order_acquire)) {
+                        slot.enabled = false;
+                        changed = true;
+                    }
+                }
+            }
+            if (changed) {
+                RebuildSwapChainOrderLocked(ch);
+                shouldDisableTarget = ch.hookEnabled && !ChannelHasEnabledSlotsLocked(ch);
+            }
+            ReleaseSRWLockExclusive(&g_swapChainLock);
+            if (shouldDisableTarget && ch.target) {
+                MH_DisableHook(ch.target);
+                ch.hookEnabled = false;
+            }
+        }
+    }
+    {
+        AcquireSRWLockExclusive(&g_logObserverLock);
+        g_logObservers.erase(
+            std::remove_if(g_logObservers.begin(), g_logObservers.end(),
+                [owner](const DiagnosticLogObserverEntry& entry) { return entry.owner == owner; }),
+            g_logObservers.end());
+        ReleaseSRWLockExclusive(&g_logObserverLock);
     }
     // Teardown evidence: nothing owned by this plugin may remain registered.
     HostLogInfo("[Owner] retired %s; actor_entries_left=%zu hotkey_rows_left=%zu services_left=%zu "
@@ -705,6 +1225,88 @@ GakuStatus GetPluginAt(uint32_t index, uint32_t outputSize, GakuPluginSummaryV1*
     std::memcpy(output, &summary, sizeof(summary));
     return GAKU_OK;
 }
+GakuStatus AcquireSharedSwapChainHook(
+    void* context, void* target, void* detour, void** original, uint32_t flags) {
+    if (!context || !target || !detour || !original) return GAKU_E_INVALID_ARGUMENT;
+    if (MayBeSwapChainTarget(target)) ProbeSwapChainTargetsOnce();
+    std::lock_guard<std::mutex> lock(g_servicesMutex);
+    auto* owner = static_cast<PluginOwner*>(context);
+    if (!owner->accepting) return GAKU_E_SHUTTING_DOWN;
+    size_t swapKindIndex = 0;
+    if (!FindSwapChainChannel(target, swapKindIndex)) return GAKU_E_UNAVAILABLE;
+    const bool overlayTail = (flags & GAKU_SHARED_SWAPCHAIN_OVERLAY_TAIL) != 0;
+    return AcquireSwapChainHookLocked(owner, swapKindIndex, detour, original, overlayTail, false);
+}
+GakuStatus ReleaseSharedSwapChainHook(void* context, void* target) {
+    if (!context || !target) return GAKU_E_INVALID_ARGUMENT;
+    size_t unusedKind = 0;
+    if (!FindSwapChainChannel(target, unusedKind)) return GAKU_E_UNAVAILABLE;
+    return ReleaseHook(context, target);
+}
+GakuStatus RegisterDiagnosticLogObserver(
+    void* context, void* target, GakuDiagnosticLogObserverFn observer, void* userData, void** noopOriginalOut) {
+    if (!context || !target || !observer || !noopOriginalOut) return GAKU_E_INVALID_ARGUMENT;
+    std::lock_guard<std::mutex> lock(g_servicesMutex);
+    auto* owner = static_cast<PluginOwner*>(context);
+    if (!owner->accepting) return GAKU_E_SHUTTING_DOWN;
+    const auto found = g_hooks.find(target);
+    if (found == g_hooks.end() || found->second.owner != &g_hostOwner ||
+        !found->second.processLifetime || !found->second.enabled) {
+        return GAKU_E_UNAVAILABLE;
+    }
+    {
+        AcquireSRWLockExclusive(&g_logObserverLock);
+        bool updated = false;
+        for (auto& entry : g_logObservers) {
+            if (entry.owner == owner && entry.target == target) {
+                entry.fn = observer;
+                entry.userData = userData;
+                updated = true;
+                break;
+            }
+        }
+        if (!updated) g_logObservers.push_back({owner, target, observer, userData});
+        ReleaseSRWLockExclusive(&g_logObserverLock);
+    }
+    *noopOriginalOut = reinterpret_cast<void*>(&NoopDiagnosticLogSink);
+    return GAKU_OK;
+}
+GakuStatus UnregisterDiagnosticLogObserver(void* context) {
+    if (!context) return GAKU_E_INVALID_ARGUMENT;
+    auto* owner = static_cast<PluginOwner*>(context);
+    AcquireSRWLockExclusive(&g_logObserverLock);
+    g_logObservers.erase(
+        std::remove_if(g_logObservers.begin(), g_logObservers.end(),
+            [owner](const DiagnosticLogObserverEntry& entry) { return entry.owner == owner; }),
+        g_logObservers.end());
+    ReleaseSRWLockExclusive(&g_logObserverLock);
+    return GAKU_OK;
+}
+GakuStatus RegisterInputCaptureProbe(void* context, GakuInputCaptureProbeFn probe, void* userData) {
+    if (!context || !probe) return GAKU_E_INVALID_ARGUMENT;
+    std::lock_guard<std::mutex> lock(g_servicesMutex);
+    auto* owner = static_cast<PluginOwner*>(context);
+    if (!owner->accepting) return GAKU_E_SHUTTING_DOWN;
+    for (auto& entry : g_inputCaptureProbes) {
+        if (entry.owner == owner) {
+            entry.probe = probe;
+            entry.userData = userData;
+            return GAKU_OK;
+        }
+    }
+    g_inputCaptureProbes.push_back({owner, probe, userData});
+    return GAKU_OK;
+}
+GakuStatus UnregisterInputCaptureProbe(void* context) {
+    if (!context) return GAKU_E_INVALID_ARGUMENT;
+    std::lock_guard<std::mutex> lock(g_servicesMutex);
+    auto* owner = static_cast<PluginOwner*>(context);
+    g_inputCaptureProbes.erase(
+        std::remove_if(g_inputCaptureProbes.begin(), g_inputCaptureProbes.end(),
+            [owner](const InputCaptureProbeEntry& entry) { return entry.owner == owner; }),
+        g_inputCaptureProbes.end());
+    return GAKU_OK;
+}
 GakuStatus QueryService(void* context, const char* name, uint32_t version, uint32_t size, void* output) {
     if (!context || !name || !name[0] || !output) return GAKU_E_INVALID_ARGUMENT;
     // Built-in tables contain no mutable plugin-domain state. Each owner gets
@@ -808,6 +1410,13 @@ GakuStatus QueryService(void* context, const char* name, uint32_t version, uint3
             GetHostInfo, FindPlugin, GetPluginAt};
         return CopyServiceTable(&table, sizeof(table), version, size, output);
     }
+    if (strcmp(name, GAKU_SERVICE_SHARED_HOOKS) == 0) {
+        const GakuSharedHooksV1 table{GAKU_SHARED_HOOKS_VERSION, sizeof(GakuSharedHooksV1), context,
+            AcquireSharedSwapChainHook, ReleaseSharedSwapChainHook,
+            RegisterDiagnosticLogObserver, UnregisterDiagnosticLogObserver,
+            RegisterInputCaptureProbe, UnregisterInputCaptureProbe};
+        return CopyServiceTable(&table, sizeof(table), version, size, output);
+    }
     std::lock_guard<std::mutex> lock(g_servicesMutex);
     if (!static_cast<PluginOwner*>(context)->accepting) return GAKU_E_SHUTTING_DOWN;
     const auto found = g_services.find(name);
@@ -868,8 +1477,10 @@ DWORD WINAPI HotkeyPoller(LPVOID) {
             (foregroundIsHostOrChild || lstrcmpW(foregroundClass, L"UnityWndClass") == 0);
         // Text fields inside the control window consume letter keys; F1 and
         // game-side hotkeys stay inert so typing never triggers a plugin action.
-        context.hostWindowWantsTextInput = ours && foregroundIsHostOrChild &&
-            DesktopUi::WantsTextInput();
+        const bool foregroundIsUnity = ours && lstrcmpW(foregroundClass, L"UnityWndClass") == 0;
+        context.hostWindowWantsTextInput = ours &&
+            ((foregroundIsHostOrChild && DesktopUi::WantsTextInput()) ||
+             (foregroundIsUnity && AnyExternalOverlayCapturesInput()));
         Hotkeys::Poll(context, result);
         if (result.managerToggle) DesktopUi::ToggleManager();
         for (const auto& action : result.actions) DispatchHotkey(action);
@@ -987,17 +1598,55 @@ void BeginExitTeardown() {
     g_exitTeardown.store(true, std::memory_order_release);
 }
 
+void NotifyDiagnosticLogObservers(int32_t logType, int32_t logOption,
+    void* il2cppMessage, void* il2cppContext, void* methodInfo) {
+    std::array<DiagnosticLogObserverEntry, 8> snapshot{};
+    size_t count = 0;
+    {
+        AcquireSRWLockShared(&g_logObserverLock);
+        for (const auto& entry : g_logObservers) {
+            if (!entry.owner || !entry.owner->accepting || !entry.fn) continue;
+            if (count < snapshot.size()) snapshot[count++] = entry;
+        }
+        ReleaseSRWLockShared(&g_logObserverLock);
+    }
+    for (size_t i = 0; i < count; ++i) {
+        try {
+            snapshot[i].fn(snapshot[i].userData, logType, logOption, il2cppMessage, il2cppContext, methodInfo);
+        } catch (...) {
+            HostLogError("Diagnostic log observer threw across ABI: %s", snapshot[i].owner->id.c_str());
+        }
+    }
+}
 void DisableOwnedHooksForExit() {
     // Close promotion before taking the list snapshot, even when this entry is
     // called without the normal BeginExitTeardown prelude.
     g_exitTeardown.store(true, std::memory_order_release);
     std::vector<void*> targets;
+    std::vector<size_t> disabledSwapChannels;
     {
         std::lock_guard<std::mutex> lock(g_servicesMutex);
         g_hostOwner.accepting = false;
-        targets.reserve(g_hooks.size());
+        targets.reserve(g_hooks.size() + g_swapChannels.size());
         for (auto& [target, lease] : g_hooks)
             if (lease.enabled && !lease.processLifetime) targets.push_back(target);
+        AcquireSRWLockExclusive(&g_swapChainLock);
+        for (size_t i = 0; i < g_swapChannels.size(); ++i) {
+            auto& ch = g_swapChannels[i];
+            bool changed = false;
+            for (auto& slot : ch.slots) {
+                if (slot.owner && slot.enabled && !slot.processLifetime) {
+                    slot.enabled = false;
+                    changed = true;
+                }
+            }
+            if (changed) RebuildSwapChainOrderLocked(ch);
+            if (ch.hookEnabled && !ChannelHasEnabledSlotsLocked(ch) && ch.target) {
+                targets.push_back(ch.target);
+                disabledSwapChannels.push_back(i);
+            }
+        }
+        ReleaseSRWLockExclusive(&g_swapChainLock);
     }
     const auto started = GetTickCount64();
     MH_STATUS status = MH_OK;
@@ -1009,6 +1658,9 @@ void DisableOwnedHooksForExit() {
         for (auto* target : targets) {
             const auto found = g_hooks.find(target);
             if (found != g_hooks.end()) found->second.enabled = false;
+        }
+        for (size_t idx : disabledSwapChannels) {
+            g_swapChannels[idx].hookEnabled = false;
         }
     }
     HostLogInfo("Disabled %zu loader-owned runtime hook leases in %llu ms (status=%d); "
