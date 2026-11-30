@@ -1338,6 +1338,65 @@ void InvokeActiveBeforeRender(void* camera) noexcept {
     }
 }
 
+GakuStatus ComputeEffectiveBaseView(void* owner, void* camera, uint32_t outputSize, GakuCameraStateV1* outState) {
+    if (!owner || !outState) return GAKU_E_INVALID_ARGUMENT;
+    if (outputSize < sizeof(GakuCameraStateV1)) return GAKU_E_SIZE;
+    if (!CheckOwnerActivePreLock(owner)) return GAKU_E_SHUTTING_DOWN;
+
+    RuntimeOps ops;
+    void* targetCam = camera;
+    bool hasDesired = false;
+    GakuCameraDesiredStateV1 desired{};
+    uint32_t effectiveMask = 0;
+
+    {
+        std::lock_guard<std::mutex> lock(g_coordMutex);
+        if (!CheckOwnerActiveLocked(owner)) return GAKU_E_SHUTTING_DOWN;
+        ops = g_ops;
+        if (!ops.isReady || !ops.isReady()) return GAKU_E_UNAVAILABLE;
+        if (!OnMainThreadAllowed(ops)) return GAKU_E_CAMERA_WRONG_THREAD;
+        if (!targetCam && ops.getMainCamera) {
+            targetCam = ops.getMainCamera();
+        }
+        if (!targetCam) return GAKU_E_UNAVAILABLE;
+        if (g_activeLease.state == GAKU_CAMERA_LEASE_ACTIVE && g_activeLease.hasDesired &&
+            (!g_activeLease.camera || g_activeLease.camera == targetCam)) {
+            effectiveMask = g_activeLease.desired.resourceMask & g_activeLease.resourceMask;
+            if (effectiveMask != 0) {
+                hasDesired = true;
+                desired = g_activeLease.desired;
+            }
+        }
+    }
+
+    GakuCameraStateV1 tmp{};
+    tmp.abiVersion = GAKU_CAMERA_VERSION;
+    tmp.structSize = sizeof(tmp);
+    const bool readOk = ops.readState && ops.readState(targetCam, tmp);
+    if (!readOk && (!hasDesired || (effectiveMask & (GAKU_CAMERA_RES_POSE | GAKU_CAMERA_RES_LENS)) != (GAKU_CAMERA_RES_POSE | GAKU_CAMERA_RES_LENS))) {
+        return GAKU_E_UNAVAILABLE;
+    }
+
+    if (hasDesired) {
+        if ((effectiveMask & GAKU_CAMERA_RES_POSE) != 0) {
+            std::memcpy(tmp.position, desired.position, sizeof(tmp.position));
+            std::memcpy(tmp.rotation, desired.rotation, sizeof(tmp.rotation));
+        }
+        if ((effectiveMask & GAKU_CAMERA_RES_LENS) != 0) {
+            tmp.fov = desired.fov;
+            tmp.orthographicSize = desired.orthographicSize;
+            if ((desired.stateFlags & GAKU_CAMERA_STATE_HAS_CLIP) != 0) {
+                if (desired.nearClipPlane > 0.0f) tmp.nearClipPlane = desired.nearClipPlane;
+                if (desired.farClipPlane > 0.0f) tmp.farClipPlane = desired.farClipPlane;
+            }
+            tmp.stateFlags = (tmp.stateFlags & ~GAKU_CAMERA_STATE_ORTHOGRAPHIC) |
+                             (desired.stateFlags & (GAKU_CAMERA_STATE_ORTHOGRAPHIC | GAKU_CAMERA_STATE_HAS_CLIP));
+        }
+    }
+    *outState = tmp;
+    return GAKU_OK;
+}
+
 #if defined(GAKULOADER_TEST_SEAMS)
 void ResetForTest() noexcept {
     std::lock_guard<std::mutex> lock(g_coordMutex);
@@ -1365,3 +1424,379 @@ void ResetForTest() noexcept {
 #endif
 
 } // namespace GakuLoader::CameraCoord
+
+namespace GakuLoader::RenderCoord {
+
+namespace {
+
+struct CameraRoleEntry {
+    void* owner{nullptr};
+    void* camera{nullptr};
+    uint32_t role{GAKU_CAMERA_ROLE_UNKNOWN};
+};
+
+struct RenderObserverEntry {
+    void* owner{nullptr};
+    std::string observerId;
+    GakuRenderCoordinationCallbacksV1 callbacks{};
+};
+
+std::mutex g_renderMutex;
+std::condition_variable g_renderCallbackCv;
+std::vector<CameraRoleEntry> g_cameraRoles;
+std::vector<RenderObserverEntry> g_renderObservers;
+std::vector<void*> g_renderRetiredOwners;
+std::vector<std::pair<void*, std::thread::id>> g_renderActiveCallbacks;
+
+bool IsRenderOwnerRetiredLocked(void* owner) noexcept {
+    return std::find(g_renderRetiredOwners.begin(), g_renderRetiredOwners.end(), owner) != g_renderRetiredOwners.end();
+}
+
+bool CheckRenderOwnerActivePreLock(void* owner) noexcept {
+    return owner && IsOwnerAccepting(owner);
+}
+
+bool CheckRenderOwnerActiveLocked(void* owner) noexcept {
+    return owner && !IsShuttingDown() && !IsRenderOwnerRetiredLocked(owner);
+}
+
+void WaitForForeignRenderCallbacksLocked(std::unique_lock<std::mutex>& lock, void* owner) {
+    const auto tid = std::this_thread::get_id();
+    g_renderCallbackCv.wait(lock, [owner, tid] {
+        for (const auto& entry : g_renderActiveCallbacks) {
+            if (entry.first == owner && entry.second != tid) return false;
+        }
+        return true;
+    });
+}
+
+void PopRenderActiveCallback(void* owner, std::thread::id tid) noexcept {
+    std::lock_guard<std::mutex> lock(g_renderMutex);
+    for (auto it = g_renderActiveCallbacks.begin(); it != g_renderActiveCallbacks.end(); ++it) {
+        if (it->first == owner && it->second == tid) {
+            g_renderActiveCallbacks.erase(it);
+            break;
+        }
+    }
+    g_renderCallbackCv.notify_all();
+}
+
+std::string SafeObserverLabel(void* owner, const char* requestedId) {
+    if (requestedId && requestedId[0]) {
+        size_t len = 0;
+        while (len < 63 && requestedId[len]) ++len;
+        return std::string(requestedId, len);
+    }
+    char buf[48]{};
+    std::snprintf(buf, sizeof(buf), "owner:%p", owner);
+    return std::string(buf);
+}
+
+uint32_t ResolveCameraRoleLocked(void* camera, const CameraCoord::RuntimeOps& ops) noexcept {
+    if (!camera) return GAKU_CAMERA_ROLE_UNKNOWN;
+    for (const auto& entry : g_cameraRoles) {
+        if (entry.camera == camera) return entry.role;
+    }
+    if (ops.isReady && ops.isReady() && ops.getMainCamera && (!ops.onMainThread || ops.onMainThread())) {
+        if (ops.getMainCamera() == camera) return GAKU_CAMERA_ROLE_NORMAL_MAIN;
+    }
+    return GAKU_CAMERA_ROLE_UNKNOWN;
+}
+
+CameraCoord::RuntimeOps SnapshotCameraOps() noexcept {
+    GakuCameraStateV1 unused{};
+    (void)unused;
+    // Reuse CameraCoord::g_ops safely by checking SnapshotEnforcement / helper.
+    // Since CameraCoord is in the same translation unit, access g_coordMutex/g_ops directly.
+    std::lock_guard<std::mutex> lock(CameraCoord::g_coordMutex);
+    return CameraCoord::g_ops;
+}
+
+uint32_t GAKU_CALL RcGetCapabilities(void* owner) {
+    if (!CheckRenderOwnerActivePreLock(owner)) return GAKU_RENDER_COORD_CAP_NONE;
+    {
+        std::lock_guard<std::mutex> lock(g_renderMutex);
+        if (!CheckRenderOwnerActiveLocked(owner)) return GAKU_RENDER_COORD_CAP_NONE;
+    }
+    const auto ops = SnapshotCameraOps();
+    uint32_t caps = GAKU_RENDER_COORD_CAP_CAMERA_ROLES;
+    if (ops.renderCoordCapabilityMask) {
+        caps |= ops.renderCoordCapabilityMask();
+    }
+    if (ops.readState) {
+        caps |= GAKU_RENDER_COORD_CAP_EFFECTIVE_BASE_VIEW;
+    }
+    return caps;
+}
+
+GakuStatus GAKU_CALL RcRegisterCameraRole(void* owner, void* camera, uint32_t cameraRole) {
+    if (!owner || !camera || cameraRole > GAKU_CAMERA_ROLE_UI_OVERLAY) return GAKU_E_INVALID_ARGUMENT;
+    if (!CheckRenderOwnerActivePreLock(owner)) return GAKU_E_SHUTTING_DOWN;
+    std::lock_guard<std::mutex> lock(g_renderMutex);
+    if (!CheckRenderOwnerActiveLocked(owner)) return GAKU_E_SHUTTING_DOWN;
+    for (auto& entry : g_cameraRoles) {
+        if (entry.camera == camera) {
+            if (entry.owner != owner) return GAKU_E_CONFLICT;
+            entry.role = cameraRole;
+            return GAKU_OK;
+        }
+    }
+    g_cameraRoles.push_back({owner, camera, cameraRole});
+    return GAKU_OK;
+}
+
+GakuStatus GAKU_CALL RcUnregisterCameraRole(void* owner, void* camera) {
+    if (!owner || !camera) return GAKU_E_INVALID_ARGUMENT;
+    if (!CheckRenderOwnerActivePreLock(owner)) return GAKU_E_SHUTTING_DOWN;
+    std::lock_guard<std::mutex> lock(g_renderMutex);
+    if (!CheckRenderOwnerActiveLocked(owner)) return GAKU_E_SHUTTING_DOWN;
+    for (auto it = g_cameraRoles.begin(); it != g_cameraRoles.end(); ++it) {
+        if (it->camera == camera) {
+            if (it->owner != owner) return GAKU_E_CONFLICT;
+            g_cameraRoles.erase(it);
+            return GAKU_OK;
+        }
+    }
+    return GAKU_OK;
+}
+
+uint32_t GAKU_CALL RcGetCameraRole(void* owner, void* camera) {
+    if (!camera || !CheckRenderOwnerActivePreLock(owner)) return GAKU_CAMERA_ROLE_UNKNOWN;
+    const auto ops = SnapshotCameraOps();
+    std::lock_guard<std::mutex> lock(g_renderMutex);
+    if (!CheckRenderOwnerActiveLocked(owner)) return GAKU_CAMERA_ROLE_UNKNOWN;
+    return ResolveCameraRoleLocked(camera, ops);
+}
+
+GakuStatus GAKU_CALL RcRegisterObserver(void* owner, const GakuRenderCoordinationCallbacksV1* callbacks) {
+    if (!owner || !callbacks) return GAKU_E_INVALID_ARGUMENT;
+    if (callbacks->abiVersion != GAKU_RENDER_COORDINATION_VERSION) return GAKU_E_VERSION;
+    if (callbacks->structSize != sizeof(GakuRenderCoordinationCallbacksV1)) return GAKU_E_SIZE;
+    if (!CheckRenderOwnerActivePreLock(owner)) return GAKU_E_SHUTTING_DOWN;
+
+    std::lock_guard<std::mutex> lock(g_renderMutex);
+    if (!CheckRenderOwnerActiveLocked(owner)) return GAKU_E_SHUTTING_DOWN;
+    const std::string label = SafeObserverLabel(owner, callbacks->observerId);
+    for (auto& obs : g_renderObservers) {
+        if (obs.owner == owner) {
+            obs.observerId = label;
+            obs.callbacks = *callbacks;
+            obs.callbacks.observerId = obs.observerId.c_str();
+            return GAKU_OK;
+        }
+    }
+    RenderObserverEntry entry{};
+    entry.owner = owner;
+    entry.observerId = label;
+    entry.callbacks = *callbacks;
+    entry.callbacks.observerId = entry.observerId.c_str();
+    g_renderObservers.push_back(std::move(entry));
+    LogInfo("[RenderCoordination] registered observer '%s'", label.c_str());
+    return GAKU_OK;
+}
+
+GakuStatus GAKU_CALL RcUnregisterObserver(void* owner) {
+    if (!owner) return GAKU_E_INVALID_ARGUMENT;
+    if (!CheckRenderOwnerActivePreLock(owner)) return GAKU_E_SHUTTING_DOWN;
+    std::unique_lock<std::mutex> lock(g_renderMutex);
+    if (!CheckRenderOwnerActiveLocked(owner)) return GAKU_E_SHUTTING_DOWN;
+    for (auto it = g_renderObservers.begin(); it != g_renderObservers.end(); ++it) {
+        if (it->owner == owner) {
+            LogInfo("[RenderCoordination] unregistered observer '%s'", it->observerId.c_str());
+            g_renderObservers.erase(it);
+            WaitForForeignRenderCallbacksLocked(lock, owner);
+            return GAKU_OK;
+        }
+    }
+    return GAKU_E_UNAVAILABLE;
+}
+
+GakuStatus GAKU_CALL RcGetEffectiveBaseView(void* owner, void* camera, uint32_t outputSize, GakuCameraStateV1* outState) {
+    return CameraCoord::ComputeEffectiveBaseView(owner, camera, outputSize, outState);
+}
+
+template<typename Fn>
+void DispatchCameraEvent(void* camera, Fn&& selectFn, const char* phaseLabel) noexcept {
+    if (!camera) return;
+    const auto ops = SnapshotCameraOps();
+    std::vector<void*> owners;
+    uint32_t role = GAKU_CAMERA_ROLE_UNKNOWN;
+    {
+        std::lock_guard<std::mutex> lock(g_renderMutex);
+        if (IsShuttingDown() || g_renderObservers.empty()) return;
+        role = ResolveCameraRoleLocked(camera, ops);
+        owners.reserve(g_renderObservers.size());
+        for (const auto& obs : g_renderObservers) {
+            if (selectFn(obs.callbacks) != nullptr) owners.push_back(obs.owner);
+        }
+    }
+    const auto tid = std::this_thread::get_id();
+    for (void* obsOwner : owners) {
+        void (GAKU_CALL *cb)(void*, void*, uint32_t){nullptr};
+        void* userData{nullptr};
+        std::string label;
+        {
+            std::lock_guard<std::mutex> lock(g_renderMutex);
+            if (IsShuttingDown() || IsRenderOwnerRetiredLocked(obsOwner)) continue;
+            for (const auto& obs : g_renderObservers) {
+                if (obs.owner == obsOwner) {
+                    cb = selectFn(obs.callbacks);
+                    userData = obs.callbacks.userData;
+                    label = obs.observerId;
+                    if (cb) g_renderActiveCallbacks.emplace_back(obsOwner, tid);
+                    break;
+                }
+            }
+        }
+        if (!cb) continue;
+        try {
+            cb(userData, camera, role);
+        } catch (...) {
+            LogError("[RenderCoordination] observer '%s' threw in %s", label.c_str(), phaseLabel);
+        }
+        PopRenderActiveCallback(obsOwner, tid);
+    }
+}
+
+} // namespace
+
+GakuStatus GetService(void* owner, uint32_t version, uint32_t size, void* output) {
+    const GakuRenderCoordinationServiceV1 table{
+        GAKU_RENDER_COORDINATION_VERSION,
+        sizeof(GakuRenderCoordinationServiceV1),
+        owner,
+        RcGetCapabilities,
+        RcRegisterCameraRole,
+        RcUnregisterCameraRole,
+        RcGetCameraRole,
+        RcRegisterObserver,
+        RcUnregisterObserver,
+        RcGetEffectiveBaseView,
+    };
+    const GakuStatus st = CopyServiceTable(&table, sizeof(table), version, size, output);
+    if (st == GAKU_OK) CameraCoord::MarkRequested();
+    return st;
+}
+
+void RetireOwner(void* owner, const char*) {
+    if (!owner) return;
+    std::unique_lock<std::mutex> lock(g_renderMutex);
+    if (!IsRenderOwnerRetiredLocked(owner)) {
+        g_renderRetiredOwners.push_back(owner);
+    }
+    std::erase_if(g_renderObservers, [owner](const RenderObserverEntry& e) { return e.owner == owner; });
+    std::erase_if(g_cameraRoles, [owner](const CameraRoleEntry& e) { return e.owner == owner; });
+    WaitForForeignRenderCallbacksLocked(lock, owner);
+}
+
+void Shutdown() {
+    std::lock_guard<std::mutex> lock(g_renderMutex);
+    g_renderObservers.clear();
+    g_cameraRoles.clear();
+    g_renderRetiredOwners.clear();
+    g_renderActiveCallbacks.clear();
+    g_renderCallbackCv.notify_all();
+}
+
+void InvokeBeginCameraPre(void* camera) noexcept {
+    DispatchCameraEvent(camera, [](const GakuRenderCoordinationCallbacksV1& c) { return c.onBeginCameraPre; }, "onBeginCameraPre");
+}
+
+void InvokeBeginCameraPost(void* camera) noexcept {
+    DispatchCameraEvent(camera, [](const GakuRenderCoordinationCallbacksV1& c) { return c.onBeginCameraPost; }, "onBeginCameraPost");
+}
+
+void InvokeEndCameraPost(void* camera) noexcept {
+    DispatchCameraEvent(camera, [](const GakuRenderCoordinationCallbacksV1& c) { return c.onEndCameraPost; }, "onEndCameraPost");
+}
+
+void InvokeBeforePushCameraState(void* brain, void* cameraState, const GakuCameraStateV1* effectiveBaseView) noexcept {
+    if (!brain) return;
+    std::vector<void*> owners;
+    {
+        std::lock_guard<std::mutex> lock(g_renderMutex);
+        if (IsShuttingDown() || g_renderObservers.empty()) return;
+        owners.reserve(g_renderObservers.size());
+        for (const auto& obs : g_renderObservers) {
+            if (obs.callbacks.onBeforePushCameraState != nullptr) owners.push_back(obs.owner);
+        }
+    }
+    const auto tid = std::this_thread::get_id();
+    for (void* obsOwner : owners) {
+        void (GAKU_CALL *cb)(void*, void*, void*, const GakuCameraStateV1*){nullptr};
+        void* userData{nullptr};
+        std::string label;
+        {
+            std::lock_guard<std::mutex> lock(g_renderMutex);
+            if (IsShuttingDown() || IsRenderOwnerRetiredLocked(obsOwner)) continue;
+            for (const auto& obs : g_renderObservers) {
+                if (obs.owner == obsOwner) {
+                    cb = obs.callbacks.onBeforePushCameraState;
+                    userData = obs.callbacks.userData;
+                    label = obs.observerId;
+                    if (cb) g_renderActiveCallbacks.emplace_back(obsOwner, tid);
+                    break;
+                }
+            }
+        }
+        if (!cb) continue;
+        try {
+            cb(userData, brain, cameraState, effectiveBaseView);
+        } catch (...) {
+            LogError("[RenderCoordination] observer '%s' threw in onBeforePushCameraState", label.c_str());
+        }
+        PopRenderActiveCallback(obsOwner, tid);
+    }
+}
+
+void InvokeAfterPushCameraState(void* brain, void* outputCamera) noexcept {
+    if (!brain) return;
+    std::vector<void*> owners;
+    {
+        std::lock_guard<std::mutex> lock(g_renderMutex);
+        if (IsShuttingDown() || g_renderObservers.empty()) return;
+        owners.reserve(g_renderObservers.size());
+        for (const auto& obs : g_renderObservers) {
+            if (obs.callbacks.onAfterPushCameraState != nullptr) owners.push_back(obs.owner);
+        }
+    }
+    const auto tid = std::this_thread::get_id();
+    for (void* obsOwner : owners) {
+        void (GAKU_CALL *cb)(void*, void*, void*){nullptr};
+        void* userData{nullptr};
+        std::string label;
+        {
+            std::lock_guard<std::mutex> lock(g_renderMutex);
+            if (IsShuttingDown() || IsRenderOwnerRetiredLocked(obsOwner)) continue;
+            for (const auto& obs : g_renderObservers) {
+                if (obs.owner == obsOwner) {
+                    cb = obs.callbacks.onAfterPushCameraState;
+                    userData = obs.callbacks.userData;
+                    label = obs.observerId;
+                    if (cb) g_renderActiveCallbacks.emplace_back(obsOwner, tid);
+                    break;
+                }
+            }
+        }
+        if (!cb) continue;
+        try {
+            cb(userData, brain, outputCamera);
+        } catch (...) {
+            LogError("[RenderCoordination] observer '%s' threw in onAfterPushCameraState", label.c_str());
+        }
+        PopRenderActiveCallback(obsOwner, tid);
+    }
+}
+
+#if defined(GAKULOADER_TEST_SEAMS)
+void ResetForTest() noexcept {
+    std::lock_guard<std::mutex> lock(g_renderMutex);
+    g_cameraRoles.clear();
+    g_renderObservers.clear();
+    g_renderRetiredOwners.clear();
+    g_renderActiveCallbacks.clear();
+    g_renderCallbackCv.notify_all();
+}
+#endif
+
+} // namespace GakuLoader::RenderCoord

@@ -77,6 +77,7 @@
     <ClInclude Include="include\GakuPlugin.h" />
     <ClInclude Include="include\GakuCamera.h" />
     <ClInclude Include="include\GakuCameraAuthority.h" />
+    <ClInclude Include="include\GakuRenderCoordination.h" />
     <ClInclude Include="include\GakuSharedHooks.h" />
     <ClInclude Include="include\GakuPluginMetadata.h" />
     <ClInclude Include="include\GakuWebPanel.h" />

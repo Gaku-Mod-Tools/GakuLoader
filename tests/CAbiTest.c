@@ -7,6 +7,7 @@
 #include "GakuLifecycle.h"
 #include "GakuCamera.h"
 #include "GakuCameraAuthority.h"
+#include "GakuRenderCoordination.h"
 #include <stddef.h>
 _Static_assert(offsetof(GakuHostApi, abiVersion) == 0, "version must be first");
 _Static_assert(offsetof(GakuHostApi, structSize) == sizeof(uint32_t), "size must be second");
@@ -185,5 +186,9 @@ _Static_assert(offsetof(GakuCameraAuthorityServiceV1, confirmRelease) == 48, "au
 _Static_assert(offsetof(GakuCameraAuthorityServiceV1, releaseLease) == 56, "authority releaseLease");
 _Static_assert(offsetof(GakuCameraAuthorityServiceV1, submitState) == 64, "authority submitState");
 _Static_assert(offsetof(GakuCameraAuthorityServiceV1, getSnapshot) == 72, "authority getSnapshot");
+
+_Static_assert(GAKU_RENDER_COORDINATION_VERSION == 1u, "render coordination abi version");
+_Static_assert(sizeof(GakuRenderCoordinationCallbacksV1) == 64, "render coord callbacks v1 layout");
+_Static_assert(sizeof(GakuRenderCoordinationServiceV1) == 72, "render coord service v1 layout");
 
 int main(void) { return GAKU_ABI_VERSION == 1u ? 0 : 1; }

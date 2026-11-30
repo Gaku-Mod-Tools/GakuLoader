@@ -7,6 +7,7 @@
 #pragma once
 #include "GakuCamera.h"
 #include "GakuCameraAuthority.h"
+#include "GakuRenderCoordination.h"
 #include <cstdint>
 #include <string>
 
@@ -23,6 +24,7 @@ struct RuntimeOps {
     bool (*readState)(void* camera, GakuCameraStateV1& outState){nullptr};
     bool (*writeState)(void* camera, const GakuCameraStateV1& state, uint32_t resourceMask){nullptr};
     uint32_t (*capabilityMask)(){nullptr};
+    uint32_t (*renderCoordCapabilityMask)(){nullptr};
 };
 
 // Marks that at least one plugin queried camera or camera-authority services,
@@ -65,9 +67,28 @@ EnforcementState SnapshotEnforcement() noexcept;
 void RecordExternalIntercept() noexcept;
 bool ShouldSuppressVldof() noexcept;
 void InvokeActiveBeforeRender(void* camera) noexcept;
+GakuStatus ComputeEffectiveBaseView(void* owner, void* camera, uint32_t outputSize, GakuCameraStateV1* outState);
 
 #if defined(GAKULOADER_TEST_SEAMS)
 void ResetForTest() noexcept;
 #endif
 
 } // namespace GakuLoader::CameraCoord
+
+namespace GakuLoader::RenderCoord {
+
+GakuStatus GetService(void* owner, uint32_t version, uint32_t size, void* output);
+void RetireOwner(void* owner, const char* ownerId = nullptr);
+void Shutdown();
+
+void InvokeBeginCameraPre(void* camera) noexcept;
+void InvokeBeginCameraPost(void* camera) noexcept;
+void InvokeEndCameraPost(void* camera) noexcept;
+void InvokeBeforePushCameraState(void* brain, void* cameraState, const GakuCameraStateV1* effectiveBaseView) noexcept;
+void InvokeAfterPushCameraState(void* brain, void* outputCamera) noexcept;
+
+#if defined(GAKULOADER_TEST_SEAMS)
+void ResetForTest() noexcept;
+#endif
+
+} // namespace GakuLoader::RenderCoord

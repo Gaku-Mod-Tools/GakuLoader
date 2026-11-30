@@ -1205,7 +1205,68 @@ int wmain(int argc, wchar_t** argv) {
         // Batch A: revoked non-zero leaseId must fail writeState even when camera is Native.
         assert(camA.writeState(camA.context, mockCam, &lowWrite, GAKU_CAMERA_RES_POSE, leaseA) == GAKU_E_CAMERA_STALE_LEASE);
 
+        // RenderCoordination: camera roles, Effective Base View, and observer multicast
+        GakuRenderCoordinationServiceV1 rcA{}, rcB{};
+        assert(plugins[0].host.queryService(plugins[0].host.hostContext, GAKU_SERVICE_RENDER_COORDINATION,
+            GAKU_RENDER_COORDINATION_VERSION, sizeof(rcA), &rcA) == GAKU_OK);
+        assert(plugins[1].host.queryService(plugins[1].host.hostContext, GAKU_SERVICE_RENDER_COORDINATION,
+            GAKU_RENDER_COORDINATION_VERSION, sizeof(rcB), &rcB) == GAKU_OK);
+        assert((rcA.getCapabilities(rcA.context) & GAKU_RENDER_COORD_CAP_CAMERA_ROLES) != 0);
+        void* const mockLeftEye = reinterpret_cast<void*>(0xC003);
+        void* const mockRightEye = reinterpret_cast<void*>(0xC004);
+        assert(rcA.registerCameraRole(rcA.context, mockLeftEye, GAKU_CAMERA_ROLE_XR_EYE_LEFT) == GAKU_OK);
+        assert(rcA.registerCameraRole(rcA.context, mockRightEye, GAKU_CAMERA_ROLE_XR_EYE_RIGHT) == GAKU_OK);
+        assert(rcB.registerCameraRole(rcB.context, mockLeftEye, GAKU_CAMERA_ROLE_OFFSCREEN_CAPTURE) == GAKU_E_CONFLICT);
+        assert(rcB.getCameraRole(rcB.context, mockCam) == GAKU_CAMERA_ROLE_NORMAL_MAIN);
+        assert(rcB.getCameraRole(rcB.context, mockLeftEye) == GAKU_CAMERA_ROLE_XR_EYE_LEFT);
+        assert(rcB.getCameraRole(rcB.context, mockRightEye) == GAKU_CAMERA_ROLE_XR_EYE_RIGHT);
+
+        static std::vector<std::string> s_rcEvents;
+        s_rcEvents.clear();
+        GakuRenderCoordinationCallbacksV1 rcCbA{
+            GAKU_RENDER_COORDINATION_VERSION, sizeof(GakuRenderCoordinationCallbacksV1), "vrify.obs", nullptr,
+            [](void*, void*, uint32_t role) { s_rcEvents.push_back("pre:" + std::to_string(role)); },
+            [](void*, void*, uint32_t role) { s_rcEvents.push_back("post:" + std::to_string(role)); },
+            [](void*, void*, uint32_t role) { s_rcEvents.push_back("end:" + std::to_string(role)); },
+            [](void*, void*, void*, const GakuCameraStateV1* base) {
+                s_rcEvents.push_back(std::string("push_pre:") + (base ? std::to_string(static_cast<int>(base->position[0])) : "null"));
+            },
+            [](void*, void*, void* outCam) {
+                s_rcEvents.push_back(outCam == mockCam ? "push_post:main" : "push_post:other");
+            }
+        };
+        assert(rcA.registerObserver(rcA.context, &rcCbA) == GAKU_OK);
+
+        // EffectiveBaseView reflects active CameraAuthority desired pose before readState fallback
+        assert(authA.acquireLease(authA.context, mockCam, GAKU_CAMERA_RES_POSE | GAKU_CAMERA_RES_LENS,
+            GAKU_CAMERA_ACQUIRE_DEFAULT, &leaseA, &lstate, &epoch) == GAKU_OK);
+        GakuCameraDesiredStateV1 baseReq{
+            GAKU_CAMERA_AUTHORITY_VERSION, sizeof(GakuCameraDesiredStateV1),
+            GAKU_CAMERA_RES_POSE | GAKU_CAMERA_RES_LENS, 0,
+            {42.f, 2.f, 3.f}, {0.f, 0.f, 0.f, 1.f}, 55.f, 5.f, 0.f, 0.f, 0u, 0u, 0u
+        };
+        assert(authA.submitState(authA.context, leaseA, &baseReq) == GAKU_OK);
+        GakuCameraStateV1 eff{};
+        eff.abiVersion = GAKU_CAMERA_VERSION;
+        eff.structSize = sizeof(eff);
+        assert(rcB.getEffectiveBaseView(rcB.context, nullptr, sizeof(eff), &eff) == GAKU_OK);
+        assert(eff.position[0] == 42.f && eff.fov == 55.f);
+
+        GakuLoader::RenderCoord::InvokeBeginCameraPre(mockLeftEye);
+        GakuLoader::RenderCoord::InvokeBeginCameraPost(mockLeftEye);
+        GakuLoader::RenderCoord::InvokeEndCameraPost(mockLeftEye);
+        GakuLoader::RenderCoord::InvokeBeforePushCameraState(reinterpret_cast<void*>(0xB001), nullptr, &eff);
+        GakuLoader::RenderCoord::InvokeAfterPushCameraState(reinterpret_cast<void*>(0xB001), mockCam);
+        assert(s_rcEvents.size() == 5);
+        assert(s_rcEvents[0] == "pre:2" && s_rcEvents[1] == "post:2" && s_rcEvents[2] == "end:2");
+        assert(s_rcEvents[3] == "push_pre:42" && s_rcEvents[4] == "push_post:main");
+        assert(authA.releaseLease(authA.context, leaseA, GAKU_CAMERA_RELEASE_RESTORE_NATIVE) == GAKU_OK);
+        assert(rcA.unregisterCameraRole(rcA.context, mockLeftEye) == GAKU_OK);
+        assert(rcA.getCameraRole(rcA.context, mockLeftEye) == GAKU_CAMERA_ROLE_UNKNOWN);
+        assert(rcA.unregisterObserver(rcA.context) == GAKU_OK);
+
         // Batch A: retired owner cannot call cached camera or authority service tables.
+        GakuLoader::RenderCoord::RetireOwner(plugins[1].host.hostContext, "fixture.b");
         GakuLoader::CameraCoord::RetireOwner(plugins[1].host.hostContext, "fixture.b");
         assert(camB.isReady(camB.context) == 0u);
         GakuCameraStateV1 st{};

@@ -70,6 +70,7 @@ using SetBoolFn = void (*)(void*, bool);
 using GetClipFn = float (*)(void*, void*);
 using SetClipFn = void (*)(void*, float, void*);
 using PushStateFn = void (*)(void*, void*, void*);
+using GetOutputCameraFn = void* (*)(void*, void*);
 using RenderBeginFn = void (*)(void*, void*, void*);
 using VldofIsActiveFn = bool (*)(void*, void*);
 
@@ -109,8 +110,11 @@ SetBoolFn g_origSetOrtho{nullptr};
 SetFloatFn g_origSetNearClip{nullptr};
 SetFloatFn g_origSetFarClip{nullptr};
 PushStateFn g_origPushState{nullptr};
+GetOutputCameraFn g_getOutputCamera{nullptr};
 RenderBeginFn g_origBeginRender{nullptr};
 RenderBeginFn g_origManagerBeginRender{nullptr};
+RenderBeginFn g_origEndRender{nullptr};
+RenderBeginFn g_origManagerEndRender{nullptr};
 VldofIsActiveFn g_origVldofIsActive{nullptr};
 
 // Cinemachine CameraState unboxed offsets
@@ -346,38 +350,72 @@ void Detour_SetFarClip(void* camSelf, float v) {
 void Detour_PushStateToUnityCamera(void* self, void* state, void* methodInfo) {
     if (IsOnMainThread() && self && state && g_hasCinemachineOffsets && IsObjectAlive(self)) {
         const auto st = CameraCoord::SnapshotEnforcement();
-        if (st.active && st.targetCamera && IsObjectAlive(st.targetCamera) && g_getGameObject &&
+        bool matchesTarget = false;
+        if (st.active && st.targetCamera && IsObjectAlive(st.targetCamera) && g_getGameObject) {
+            matchesTarget = g_getGameObject(self, nullptr) == g_getGameObject(st.targetCamera, nullptr);
+        }
+        if (matchesTarget &&
             ((st.desired.resourceMask & (GAKU_CAMERA_RES_POSE | GAKU_CAMERA_RES_LENS)) != 0 ||
              (st.desired.suppressMask & GAKU_CAMERA_RES_CINEMACHINE) != 0)) {
-            const bool matchesTarget =
-                g_getGameObject(self, nullptr) == g_getGameObject(st.targetCamera, nullptr);
-            if (matchesTarget) {
-                auto* base = static_cast<unsigned char*>(state);
-                if ((st.desired.resourceMask & GAKU_CAMERA_RES_POSE) != 0) {
-                    *reinterpret_cast<Vec3*>(base + g_offRawPos) = {
-                        st.desired.position[0], st.desired.position[1], st.desired.position[2]};
-                    *reinterpret_cast<Quat*>(base + g_offRawRot) = QuatNormalize({
-                        st.desired.rotation[0], st.desired.rotation[1], st.desired.rotation[2], st.desired.rotation[3]});
-                }
-                if ((st.desired.suppressMask & GAKU_CAMERA_RES_CINEMACHINE) != 0) {
-                    *reinterpret_cast<Vec3*>(base + g_offDamping) = {0.f, 0.f, 0.f};
-                    *reinterpret_cast<Vec3*>(base + g_offPosCorr) = {0.f, 0.f, 0.f};
-                    *reinterpret_cast<Quat*>(base + g_offRotCorr) = {0.f, 0.f, 0.f, 1.f};
-                }
-                if ((st.desired.resourceMask & GAKU_CAMERA_RES_LENS) != 0 &&
-                    std::isfinite(st.desired.fov) && st.desired.fov >= 1.0f && st.desired.fov <= 179.0f) {
-                    *reinterpret_cast<float*>(base + g_offLensFov) = st.desired.fov;
-                }
+            auto* base = static_cast<unsigned char*>(state);
+            if ((st.desired.resourceMask & GAKU_CAMERA_RES_POSE) != 0) {
+                *reinterpret_cast<Vec3*>(base + g_offRawPos) = {
+                    st.desired.position[0], st.desired.position[1], st.desired.position[2]};
+                *reinterpret_cast<Quat*>(base + g_offRawRot) = QuatNormalize({
+                    st.desired.rotation[0], st.desired.rotation[1], st.desired.rotation[2], st.desired.rotation[3]});
+            }
+            if ((st.desired.suppressMask & GAKU_CAMERA_RES_CINEMACHINE) != 0) {
+                *reinterpret_cast<Vec3*>(base + g_offDamping) = {0.f, 0.f, 0.f};
+                *reinterpret_cast<Vec3*>(base + g_offPosCorr) = {0.f, 0.f, 0.f};
+                *reinterpret_cast<Quat*>(base + g_offRotCorr) = {0.f, 0.f, 0.f, 1.f};
+            }
+            if ((st.desired.resourceMask & GAKU_CAMERA_RES_LENS) != 0 &&
+                std::isfinite(st.desired.fov) && st.desired.fov >= 1.0f && st.desired.fov <= 179.0f) {
+                *reinterpret_cast<float*>(base + g_offLensFov) = st.desired.fov;
             }
         }
+        auto* base = static_cast<const unsigned char*>(state);
+        const Vec3 rawPos = *reinterpret_cast<const Vec3*>(base + g_offRawPos);
+        const Quat rawRot = QuatNormalize(*reinterpret_cast<const Quat*>(base + g_offRawRot));
+        const float rawFov = *reinterpret_cast<const float*>(base + g_offLensFov);
+        GakuCameraStateV1 effectiveBaseView{};
+        bool hasEffectiveBaseView = false;
+        if (std::isfinite(rawPos.x) && std::isfinite(rawPos.y) && std::isfinite(rawPos.z) &&
+            std::isfinite(rawFov) && rawFov >= 1.0f && rawFov <= 179.0f) {
+            effectiveBaseView.abiVersion = GAKU_CAMERA_VERSION;
+            effectiveBaseView.structSize = sizeof(effectiveBaseView);
+            effectiveBaseView.position[0] = rawPos.x;
+            effectiveBaseView.position[1] = rawPos.y;
+            effectiveBaseView.position[2] = rawPos.z;
+            effectiveBaseView.rotation[0] = rawRot.x;
+            effectiveBaseView.rotation[1] = rawRot.y;
+            effectiveBaseView.rotation[2] = rawRot.z;
+            effectiveBaseView.rotation[3] = rawRot.w;
+            effectiveBaseView.fov = rawFov;
+            if (matchesTarget && (st.desired.resourceMask & GAKU_CAMERA_RES_LENS) != 0) {
+                effectiveBaseView.orthographicSize = st.desired.orthographicSize;
+                effectiveBaseView.nearClipPlane = st.desired.nearClipPlane;
+                effectiveBaseView.farClipPlane = st.desired.farClipPlane;
+                effectiveBaseView.stateFlags = st.desired.stateFlags;
+            }
+            hasEffectiveBaseView = true;
+        }
+        RenderCoord::InvokeBeforePushCameraState(self, state, hasEffectiveBaseView ? &effectiveBaseView : nullptr);
     }
     if (g_origPushState) g_origPushState(self, state, methodInfo);
+    if (IsOnMainThread() && self && IsObjectAlive(self)) {
+        void* outputCamera = g_getOutputCamera ? g_getOutputCamera(self, nullptr) : nullptr;
+        RenderCoord::InvokeAfterPushCameraState(self, outputCamera);
+    }
 }
 
 namespace {
 thread_local int t_beginRenderDepth = 0;
 thread_local void* t_beginRenderOuterCamera = nullptr;
 thread_local bool t_beginRenderFiredForOuter = false;
+thread_local int t_endRenderDepth = 0;
+thread_local void* t_endRenderOuterCamera = nullptr;
+thread_local bool t_endRenderFiredForOuter = false;
 
 void InvokeBeforeRenderDeduplicated(void* camera, void (*orig)(void*, void*, void*),
     void* context, void* methodInfo) {
@@ -395,15 +433,52 @@ void InvokeBeforeRenderDeduplicated(void* camera, void (*orig)(void*, void*, voi
             }
         }
     } guard;
+    const bool isMain = IsOnMainThread();
+    const bool dispatchHere = isMain &&
+        ((t_beginRenderDepth == 1 && !t_beginRenderFiredForOuter) ||
+         (t_beginRenderDepth > 1 && camera != t_beginRenderOuterCamera));
+    if (dispatchHere) {
+        RenderCoord::InvokeBeginCameraPre(camera);
+    }
     if (orig) orig(context, camera, methodInfo);
-    if (!IsOnMainThread()) return;
+    if (!isMain) return;
     if (t_beginRenderDepth == 1) {
         if (!t_beginRenderFiredForOuter) {
             t_beginRenderFiredForOuter = true;
             CameraCoord::InvokeActiveBeforeRender(camera);
+            RenderCoord::InvokeBeginCameraPost(camera);
         }
     } else if (camera != t_beginRenderOuterCamera) {
         CameraCoord::InvokeActiveBeforeRender(camera);
+        RenderCoord::InvokeBeginCameraPost(camera);
+    }
+}
+
+void InvokeEndRenderDeduplicated(void* camera, void (*orig)(void*, void*, void*),
+    void* context, void* methodInfo) {
+    if (t_endRenderDepth == 0) {
+        t_endRenderOuterCamera = camera;
+        t_endRenderFiredForOuter = false;
+    }
+    ++t_endRenderDepth;
+    struct Guard {
+        ~Guard() {
+            --t_endRenderDepth;
+            if (t_endRenderDepth == 0) {
+                t_endRenderOuterCamera = nullptr;
+                t_endRenderFiredForOuter = false;
+            }
+        }
+    } guard;
+    if (orig) orig(context, camera, methodInfo);
+    if (!IsOnMainThread()) return;
+    if (t_endRenderDepth == 1) {
+        if (!t_endRenderFiredForOuter) {
+            t_endRenderFiredForOuter = true;
+            RenderCoord::InvokeEndCameraPost(camera);
+        }
+    } else if (camera != t_endRenderOuterCamera) {
+        RenderCoord::InvokeEndCameraPost(camera);
     }
 }
 } // namespace
@@ -414,6 +489,14 @@ void Detour_BeginCameraRendering(void* context, void* camera, void* methodInfo) 
 
 void Detour_ManagerBeginCameraRendering(void* context, void* camera, void* methodInfo) {
     InvokeBeforeRenderDeduplicated(camera, g_origManagerBeginRender, context, methodInfo);
+}
+
+void Detour_EndCameraRendering(void* context, void* camera, void* methodInfo) {
+    InvokeEndRenderDeduplicated(camera, g_origEndRender, context, methodInfo);
+}
+
+void Detour_ManagerEndCameraRendering(void* context, void* camera, void* methodInfo) {
+    InvokeEndRenderDeduplicated(camera, g_origManagerEndRender, context, methodInfo);
 }
 
 bool Detour_VldofIsActive(void* self, void* methodInfo) {
@@ -488,8 +571,11 @@ void ShutdownLocked() noexcept {
     g_origSetNearClip = nullptr;
     g_origSetFarClip = nullptr;
     g_origPushState = nullptr;
+    g_getOutputCamera = nullptr;
     g_origBeginRender = nullptr;
     g_origManagerBeginRender = nullptr;
+    g_origEndRender = nullptr;
+    g_origManagerEndRender = nullptr;
     g_origVldofIsActive = nullptr;
 }
 
@@ -680,6 +766,7 @@ bool EnsureInstalled() {
     g_hasCinemachineOffsets = false;
     if (void* brainClass = FindClassOpt("Cinemachine", "Cinemachine", "CinemachineBrain")) {
         void* pushPtr = ResolveIl2cppMethod(brainClass, "PushStateToUnityCamera", 1);
+        g_getOutputCamera = reinterpret_cast<GetOutputCameraFn>(ResolveIl2cppMethod(brainClass, "get_OutputCamera", 0));
         void* stateClass = FindClassOpt("Cinemachine", "Cinemachine", "CameraState");
         void* lensClass = FindClassOpt("Cinemachine", "Cinemachine", "LensSettings");
         if (stateClass && lensClass && findField && fieldOffset) {
@@ -723,6 +810,18 @@ bool EnsureInstalled() {
             reinterpret_cast<void*>(&Detour_SetFarClip), reinterpret_cast<void**>(&g_origSetFarClip));
     }
 
+    // Optional EndCameraRendering hooks for shared RenderCoordination multicast
+    if (void* endPtr = pipelineClass ? ResolveIl2cppMethod(pipelineClass, "EndCameraRendering", 2) : nullptr) {
+        InstallCoordinatorHook("RenderPipeline::EndCameraRendering", endPtr,
+            reinterpret_cast<void*>(&Detour_EndCameraRendering), reinterpret_cast<void**>(&g_origEndRender));
+    }
+    if (void* managerEndPtr = managerClass ? ResolveIl2cppMethod(managerClass, "EndCameraRendering", 2) : nullptr) {
+        if (!pipelineClass || managerEndPtr != ResolveIl2cppMethod(pipelineClass, "EndCameraRendering", 2)) {
+            InstallCoordinatorHook("RenderPipelineManager::EndCameraRendering", managerEndPtr,
+                reinterpret_cast<void*>(&Detour_ManagerEndCameraRendering), reinterpret_cast<void**>(&g_origManagerEndRender));
+        }
+    }
+
     // Optional VLDOF.IsActive hook
     if (void* vldofClass = FindClassOpt("Unity.RenderPipelines.Universal.Runtime", "VL.Rendering", "VLDOF")) {
         if (void* isActivePtr = ResolveIl2cppMethod(vldofClass, "IsActive", 0)) {
@@ -746,6 +845,19 @@ bool EnsureInstalled() {
         if (g_ready.load(std::memory_order_acquire)) caps |= GAKU_CAMERA_CAP_HOOKS_INSTALLED;
         if (g_origVldofIsActive) caps |= GAKU_CAMERA_CAP_FOCUS_SUPPRESS;
         if (g_hasCinemachineOffsets) caps |= GAKU_CAMERA_CAP_CINEMACHINE;
+        return caps;
+    };
+    ops.renderCoordCapabilityMask = []() -> uint32_t {
+        uint32_t caps = GAKU_RENDER_COORD_CAP_CAMERA_ROLES;
+        if ((g_origBeginRender || g_origManagerBeginRender) && (g_origEndRender || g_origManagerEndRender)) {
+            caps |= GAKU_RENDER_COORD_CAP_CAMERA_EVENTS;
+        }
+        if (g_origPushState && g_hasCinemachineOffsets) {
+            caps |= GAKU_RENDER_COORD_CAP_PUSH_STATE;
+        }
+        if (g_ready.load(std::memory_order_acquire)) {
+            caps |= GAKU_RENDER_COORD_CAP_EFFECTIVE_BASE_VIEW;
+        }
         return caps;
     };
     CameraCoord::BindRuntimeOps(ops);

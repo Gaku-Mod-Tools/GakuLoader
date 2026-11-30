@@ -995,6 +995,7 @@ void RetireOwner(PluginOwner* owner) {
     Hotkeys::RetireOwner(owner);
     ActorEntry::RetireOwner(owner);
     RenderFrame::RetireOwner(owner);
+    RenderCoord::RetireOwner(owner, owner->id.c_str());
     CameraCoord::RetireOwner(owner, owner->id.c_str());
     size_t hooksLeft = 0;
     {
@@ -1436,6 +1437,10 @@ GakuStatus QueryService(void* context, const char* name, uint32_t version, uint3
         if (!IsOwnerAccepting(context)) return GAKU_E_SHUTTING_DOWN;
         return CameraCoord::GetAuthorityService(context, version, size, output);
     }
+    if (strcmp(name, GAKU_SERVICE_RENDER_COORDINATION) == 0) {
+        if (!IsOwnerAccepting(context)) return GAKU_E_SHUTTING_DOWN;
+        return RenderCoord::GetService(context, version, size, output);
+    }
     std::lock_guard<std::mutex> lock(g_servicesMutex);
     if (!static_cast<PluginOwner*>(context)->accepting) return GAKU_E_SHUTTING_DOWN;
     const auto found = g_services.find(name);
@@ -1568,6 +1573,7 @@ void ShutdownOnMainThread() {
         HostLogInfo("[Shutdown] retired plugin=%s total_ms=%llu", it->name.c_str(),
             static_cast<unsigned long long>(GetTickCount64() - pluginStarted));
     }
+    RenderCoord::Shutdown();
     CameraCoord::Shutdown();
     g_initialized = false;
     g_shutdownPlugin.store(nullptr, std::memory_order_relaxed);
