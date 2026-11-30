@@ -10,6 +10,8 @@
 #include "Host.hpp"
 #include "HostConfig.hpp"
 #include "ActorEntry.hpp"
+#include "CameraCoordinator.hpp"
+#include "CameraRuntimeHooks.hpp"
 #include "ExitDiagnosis.hpp"
 #include "DiagnosticBoundary.hpp"
 #include "DesktopUi.hpp"
@@ -532,9 +534,19 @@ DWORD WINAPI WorkerLoop(LPVOID) {
     GakuLoader::LogInfo("[StartupTiming] runtime prerequisite ready uptime_ms=%llu thread=%lu domain=%p gc_thread=%p",
         Trace::UptimeMs(), GetCurrentThreadId(), domain, gcThread);
 
+    if (g_installHooks.load(std::memory_order_acquire) && !GakuLoader::HooksDisabledForDiagnosis() &&
+        CameraCoord::IsRequested()) {
+        CameraRuntime::EnsureInstalled();
+    }
+
     // Distinct phase, distinct thread: plugins may resolve exports/metadata and
     // install hooks here, but must defer managed objects to the main thread.
     NotifyRuntimeReady();
+    if (!g_stopThread.load(std::memory_order_acquire) && !IsShuttingDown() &&
+        g_installHooks.load(std::memory_order_acquire) && !GakuLoader::HooksDisabledForDiagnosis() &&
+        CameraCoord::IsRequested()) {
+        CameraRuntime::EnsureInstalled();
+    }
     if (g_stopThread.load(std::memory_order_acquire) || IsShuttingDown()) {
         il2cpp_thread_detach(gcThread);
         g_runtimeThreadDetached.store(true, std::memory_order_release);
@@ -773,6 +785,7 @@ void ShutdownHooks() {
                      "il2cpp_shutdown will wait for it", elapsed);
         }
     }
+    CameraRuntime::Shutdown();
     if (s_lateUpdateTarget) ReleaseHostHook(s_lateUpdateTarget);
     if (s_doRenderLoopTarget) ReleaseHostHook(s_doRenderLoopTarget);
     if (s_sendWillRenderCanvasesTarget) ReleaseHostHook(s_sendWillRenderCanvasesTarget);

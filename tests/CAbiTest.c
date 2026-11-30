@@ -5,6 +5,8 @@
 #include "GakuPaths.h"
 #include "GakuLanguage.h"
 #include "GakuLifecycle.h"
+#include "GakuCamera.h"
+#include "GakuCameraAuthority.h"
 #include <stddef.h>
 _Static_assert(offsetof(GakuHostApi, abiVersion) == 0, "version must be first");
 _Static_assert(offsetof(GakuHostApi, structSize) == sizeof(uint32_t), "size must be second");
@@ -112,4 +114,76 @@ _Static_assert(offsetof(GakuPluginsServiceV1, structSize) == 4, "plugins service
 _Static_assert(offsetof(GakuPluginsServiceV1, getHostInfo) == 8, "plugins service getHostInfo");
 _Static_assert(offsetof(GakuPluginsServiceV1, findPlugin) == 16, "plugins service findPlugin");
 _Static_assert(offsetof(GakuPluginsServiceV1, getPluginAt) == 24, "plugins service getPluginAt");
+
+_Static_assert(GAKU_CAMERA_VERSION == 1u, "camera abi version");
+_Static_assert(GAKU_CAMERA_AUTHORITY_VERSION == 1u, "camera authority abi version");
+_Static_assert(sizeof(GakuCameraStateV1) == 64, "camera state v1 layout");
+_Static_assert(sizeof(GakuCameraStateV1) % 8 == 0, "camera state v1 8B aligned");
+_Static_assert(offsetof(GakuCameraStateV1, abiVersion) == 0, "camera state abiVersion");
+_Static_assert(offsetof(GakuCameraStateV1, structSize) == 4, "camera state structSize");
+_Static_assert(offsetof(GakuCameraStateV1, position) == 8, "camera state position");
+_Static_assert(offsetof(GakuCameraStateV1, rotation) == 20, "camera state rotation");
+_Static_assert(offsetof(GakuCameraStateV1, fov) == 36, "camera state fov");
+_Static_assert(offsetof(GakuCameraStateV1, orthographicSize) == 40, "camera state orthographicSize");
+_Static_assert(offsetof(GakuCameraStateV1, nearClipPlane) == 44, "camera state nearClipPlane");
+_Static_assert(offsetof(GakuCameraStateV1, farClipPlane) == 48, "camera state farClipPlane");
+_Static_assert(offsetof(GakuCameraStateV1, stateFlags) == 52, "camera state stateFlags");
+_Static_assert(offsetof(GakuCameraStateV1, reserved) == 56, "camera state reserved");
+_Static_assert(offsetof(GakuCameraStateV1, reserved2) == 60, "camera state reserved2");
+
+_Static_assert(sizeof(GakuCameraServiceV1) == 64, "camera service v1 layout");
+_Static_assert(offsetof(GakuCameraServiceV1, context) == 8, "camera service context");
+_Static_assert(offsetof(GakuCameraServiceV1, isReady) == 16, "camera service isReady");
+_Static_assert(offsetof(GakuCameraServiceV1, getMainCamera) == 24, "camera service getMainCamera");
+_Static_assert(offsetof(GakuCameraServiceV1, isCameraAlive) == 32, "camera service isCameraAlive");
+_Static_assert(offsetof(GakuCameraServiceV1, getTransform) == 40, "camera service getTransform");
+_Static_assert(offsetof(GakuCameraServiceV1, readState) == 48, "camera service readState");
+_Static_assert(offsetof(GakuCameraServiceV1, writeState) == 56, "camera service writeState");
+
+_Static_assert(sizeof(GakuCameraProviderCallbacksV1) == 48, "camera provider callbacks v1 layout");
+_Static_assert(offsetof(GakuCameraProviderCallbacksV1, providerId) == 8, "callbacks providerId");
+_Static_assert(offsetof(GakuCameraProviderCallbacksV1, userData) == 16, "callbacks userData");
+_Static_assert(offsetof(GakuCameraProviderCallbacksV1, onReleaseRequested) == 24, "callbacks onReleaseRequested");
+_Static_assert(offsetof(GakuCameraProviderCallbacksV1, onAuthorityAvailable) == 32, "callbacks onAuthorityAvailable");
+_Static_assert(offsetof(GakuCameraProviderCallbacksV1, onBeforeCameraRender) == 40, "callbacks onBeforeCameraRender");
+
+_Static_assert(sizeof(GakuCameraDesiredStateV1) == 72, "camera desired state v1 layout");
+_Static_assert(sizeof(GakuCameraDesiredStateV1) % 8 == 0, "camera desired state v1 8B aligned");
+_Static_assert(offsetof(GakuCameraDesiredStateV1, resourceMask) == 8, "desired resourceMask");
+_Static_assert(offsetof(GakuCameraDesiredStateV1, suppressMask) == 12, "desired suppressMask");
+_Static_assert(offsetof(GakuCameraDesiredStateV1, position) == 16, "desired position");
+_Static_assert(offsetof(GakuCameraDesiredStateV1, rotation) == 28, "desired rotation");
+_Static_assert(offsetof(GakuCameraDesiredStateV1, fov) == 44, "desired fov");
+_Static_assert(offsetof(GakuCameraDesiredStateV1, orthographicSize) == 48, "desired orthographicSize");
+_Static_assert(offsetof(GakuCameraDesiredStateV1, nearClipPlane) == 52, "desired nearClipPlane");
+_Static_assert(offsetof(GakuCameraDesiredStateV1, farClipPlane) == 56, "desired farClipPlane");
+_Static_assert(offsetof(GakuCameraDesiredStateV1, stateFlags) == 60, "desired stateFlags");
+_Static_assert(offsetof(GakuCameraDesiredStateV1, reserved) == 64, "desired reserved");
+_Static_assert(offsetof(GakuCameraDesiredStateV1, reserved2) == 68, "desired reserved2");
+
+_Static_assert(sizeof(GakuCameraAuthoritySnapshotV1) == 184, "camera authority snapshot v1 layout");
+_Static_assert(sizeof(GakuCameraAuthoritySnapshotV1) % 8 == 0, "snapshot v1 8B aligned");
+_Static_assert(offsetof(GakuCameraAuthoritySnapshotV1, epoch) == 8, "snapshot epoch");
+_Static_assert(offsetof(GakuCameraAuthoritySnapshotV1, activeLeaseId) == 16, "snapshot activeLeaseId");
+_Static_assert(offsetof(GakuCameraAuthoritySnapshotV1, pendingLeaseId) == 24, "snapshot pendingLeaseId");
+_Static_assert(offsetof(GakuCameraAuthoritySnapshotV1, activeResourceMask) == 32, "snapshot activeResourceMask");
+_Static_assert(offsetof(GakuCameraAuthoritySnapshotV1, activeLeaseState) == 36, "snapshot activeLeaseState");
+_Static_assert(offsetof(GakuCameraAuthoritySnapshotV1, externalConflictCount) == 40, "snapshot externalConflictCount");
+_Static_assert(offsetof(GakuCameraAuthoritySnapshotV1, hooksReady) == 44, "snapshot hooksReady");
+_Static_assert(offsetof(GakuCameraAuthoritySnapshotV1, capabilityMask) == 48, "snapshot capabilityMask");
+_Static_assert(offsetof(GakuCameraAuthoritySnapshotV1, reserved) == 52, "snapshot reserved");
+_Static_assert(offsetof(GakuCameraAuthoritySnapshotV1, activeOwnerId) == 56, "snapshot activeOwnerId");
+_Static_assert(offsetof(GakuCameraAuthoritySnapshotV1, pendingOwnerId) == 120, "snapshot pendingOwnerId");
+
+_Static_assert(sizeof(GakuCameraAuthorityServiceV1) == 80, "camera authority service v1 layout");
+_Static_assert(offsetof(GakuCameraAuthorityServiceV1, context) == 8, "authority context");
+_Static_assert(offsetof(GakuCameraAuthorityServiceV1, registerProvider) == 16, "authority registerProvider");
+_Static_assert(offsetof(GakuCameraAuthorityServiceV1, unregisterProvider) == 24, "authority unregisterProvider");
+_Static_assert(offsetof(GakuCameraAuthorityServiceV1, acquireLease) == 32, "authority acquireLease");
+_Static_assert(offsetof(GakuCameraAuthorityServiceV1, getLeaseState) == 40, "authority getLeaseState");
+_Static_assert(offsetof(GakuCameraAuthorityServiceV1, confirmRelease) == 48, "authority confirmRelease");
+_Static_assert(offsetof(GakuCameraAuthorityServiceV1, releaseLease) == 56, "authority releaseLease");
+_Static_assert(offsetof(GakuCameraAuthorityServiceV1, submitState) == 64, "authority submitState");
+_Static_assert(offsetof(GakuCameraAuthorityServiceV1, getSnapshot) == 72, "authority getSnapshot");
+
 int main(void) { return GAKU_ABI_VERSION == 1u ? 0 : 1; }

@@ -74,6 +74,7 @@ void DispatchMainThreadTasks();
 // Infrastructure supplies an independently confirmed Unity window thread id;
 // a plugin frame callback never gets to claim main-thread identity.
 bool BindMainThread(DWORD threadId);
+bool IsOnMainThread() noexcept;
 // Unity main thread, at most once per frame, with or without actors.
 void TickFrame(float deltaTime);
 // Unity main thread, once per live actor after its native LateUpdate.
@@ -134,9 +135,12 @@ void Shutdown();
 // These helpers are for loader-owned infrastructure only. Plugins use
 // gakuloader.hooks.
 GakuStatus AcquireHostHook(void* target, void* detour, void** original);
+GakuStatus AcquireHostHookBatch(const GakuHookRequest* requests, uint32_t count);
 // Narrow diagnostic seams remain protected until the process has exited.
 GakuStatus AcquireProcessLifetimeHostHook(void* target, void* detour, void** original);
 GakuStatus ReleaseHostHook(void* target);
+bool IsOwnerAccepting(void* owner) noexcept;
+void EnqueueHostMainTask(void (*callback)(void*), void* userData) noexcept;
 // Marks the process as leaving before plugin shutdown. Owner retirement then
 // leaves hook leases to DisableOwnedHooksForExit's single batched disable.
 void BeginExitTeardown();

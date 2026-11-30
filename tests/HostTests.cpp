@@ -6,6 +6,7 @@
 #include "HostConfig.hpp"
 #include "Hotkeys.hpp"
 #include "ActorEntry.hpp"
+#include "CameraCoordinator.hpp"
 #include "DesktopUi.hpp"
 #include "GakuFixtureContract.hpp"
 #include "GakuProcessLifetimeHooks.h"
@@ -1040,6 +1041,187 @@ int wmain(int argc, wchar_t** argv) {
     // Keep one registered across Shutdown() to verify automatic owner retirement.
     assert(rfA.registerObserver(rfA.context, &validRf) == GAKU_OK);
     assert(GakuLoader::RenderFrame::Count() == 1);
+
+    // --- Camera & Camera Authority Coordinator -----------------------------
+    {
+        static void* mockCam = reinterpret_cast<void*>(0xC001);
+        static void* mockTr = reinterpret_cast<void*>(0xC002);
+        static void* mockCamSelf = reinterpret_cast<void*>(0xC003);
+        static void* mockTrSelf = reinterpret_cast<void*>(0xC004);
+        static GakuCameraStateV1 mockHwState{
+            GAKU_CAMERA_VERSION, sizeof(GakuCameraStateV1),
+            {1.0f, 2.0f, 3.0f}, {0.f, 0.f, 0.f, 1.f}, 45.0f, 5.0f, 0.1f, 1000.0f, GAKU_CAMERA_STATE_HAS_CLIP, 0
+        };
+        mockHwState.position[0] = 1.0f;
+        mockHwState.position[1] = 2.0f;
+        mockHwState.position[2] = 3.0f;
+        mockHwState.fov = 45.0f;
+
+        GakuLoader::CameraCoord::RuntimeOps ops{};
+        ops.isReady = []() -> bool { return true; };
+        ops.onMainThread = []() -> bool { return true; };
+        ops.getMainCamera = []() -> void* { return mockCam; };
+        ops.isAlive = [](void* p) -> bool { return p == mockCam || p == mockTr; };
+        ops.getTransform = [](void* c) -> void* { return c == mockCam ? mockTr : nullptr; };
+        ops.selfPtr = [](void* m) -> void* { return m == mockCam ? mockCamSelf : (m == mockTr ? mockTrSelf : nullptr); };
+        ops.readState = [](void* c, GakuCameraStateV1& out) -> bool {
+            if (c != mockCam) return false;
+            out = mockHwState;
+            return true;
+        };
+        ops.writeState = [](void* c, const GakuCameraStateV1& st, uint32_t mask) -> bool {
+            if (c != mockCam) return false;
+            if (mask & GAKU_CAMERA_RES_POSE) {
+                std::memcpy(mockHwState.position, st.position, sizeof(st.position));
+                std::memcpy(mockHwState.rotation, st.rotation, sizeof(st.rotation));
+            }
+            if (mask & GAKU_CAMERA_RES_LENS) {
+                mockHwState.fov = st.fov;
+                mockHwState.orthographicSize = st.orthographicSize;
+                if (st.stateFlags & GAKU_CAMERA_STATE_HAS_CLIP) {
+                    mockHwState.nearClipPlane = st.nearClipPlane;
+                    mockHwState.farClipPlane = st.farClipPlane;
+                }
+                mockHwState.stateFlags = st.stateFlags;
+            }
+            return true;
+        };
+        GakuLoader::CameraCoord::BindRuntimeOps(ops);
+
+        GakuCameraServiceV1 camA{}, camB{};
+        GakuCameraAuthorityServiceV1 authA{}, authB{};
+        assert(plugins[0].host.queryService(plugins[0].host.hostContext, GAKU_SERVICE_CAMERA,
+            GAKU_CAMERA_VERSION, sizeof(camA), &camA) == GAKU_OK);
+        assert(plugins[1].host.queryService(plugins[1].host.hostContext, GAKU_SERVICE_CAMERA,
+            GAKU_CAMERA_VERSION, sizeof(camB), &camB) == GAKU_OK);
+        assert(plugins[0].host.queryService(plugins[0].host.hostContext, GAKU_SERVICE_CAMERA_AUTHORITY,
+            GAKU_CAMERA_AUTHORITY_VERSION, sizeof(authA), &authA) == GAKU_OK);
+        assert(plugins[1].host.queryService(plugins[1].host.hostContext, GAKU_SERVICE_CAMERA_AUTHORITY,
+            GAKU_CAMERA_AUTHORITY_VERSION, sizeof(authB), &authB) == GAKU_OK);
+
+        // Low-level unleased write works when no Authority Lease is active.
+        GakuCameraStateV1 lowWrite = mockHwState;
+        lowWrite.position[0] = 9.0f;
+        assert(camB.writeState(camB.context, mockCam, &lowWrite, GAKU_CAMERA_RES_POSE, 0) == GAKU_OK);
+        assert(mockHwState.position[0] == 9.0f);
+        lowWrite.position[0] = 1.0f;
+        assert(camB.writeState(camB.context, mockCam, &lowWrite, GAKU_CAMERA_RES_POSE, 0) == GAKU_OK);
+
+        static GakuCameraAuthorityServiceV1* s_authA = &authA;
+        static int s_releaseReqCount = 0;
+        static int s_availCount = 0;
+        static bool s_autoConfirm = false;
+        static uint64_t s_lastReleaseLease = 0;
+        s_releaseReqCount = s_availCount = 0;
+        s_autoConfirm = false;
+        s_lastReleaseLease = 0;
+
+        GakuCameraProviderCallbacksV1 provA{
+            GAKU_CAMERA_AUTHORITY_VERSION, sizeof(GakuCameraProviderCallbacksV1), "gakumotion", nullptr,
+            [](void*, uint64_t leaseId, uint32_t mode) {
+                ++s_releaseReqCount;
+                s_lastReleaseLease = leaseId;
+                assert(mode == GAKU_CAMERA_RELEASE_HANDOFF);
+                if (s_autoConfirm) assert(s_authA->confirmRelease(s_authA->context, leaseId, GAKU_OK) == GAKU_OK);
+            },
+            [](void*, uint64_t) { ++s_availCount; },
+            nullptr
+        };
+        assert(authA.registerProvider(authA.context, &provA) == GAKU_OK);
+
+        uint64_t leaseA = 0, epoch = 0;
+        uint32_t lstate = 0;
+        assert(authA.acquireLease(authA.context, mockCam, GAKU_CAMERA_RES_POSE | GAKU_CAMERA_RES_LENS,
+            GAKU_CAMERA_ACQUIRE_DEFAULT, &leaseA, &lstate, &epoch) == GAKU_OK);
+        assert(leaseA != 0 && lstate == GAKU_CAMERA_LEASE_ACTIVE);
+
+        // Submit desired state from A; low-level unleased write from B must be rejected!
+        GakuCameraDesiredStateV1 desiredA{
+            GAKU_CAMERA_AUTHORITY_VERSION, sizeof(GakuCameraDesiredStateV1),
+            GAKU_CAMERA_RES_POSE | GAKU_CAMERA_RES_LENS, 0,
+            {10.f, 20.f, 30.f}, {0.f, 0.f, 0.f, 1.f}, 60.f, 5.f, 0.f, 0.f, 0u, 0u, 0u
+        };
+        assert(authA.submitState(authA.context, leaseA, &desiredA) == GAKU_OK);
+        assert(mockHwState.position[0] == 10.f && mockHwState.fov == 60.f);
+        assert(camB.writeState(camB.context, mockCam, &lowWrite, GAKU_CAMERA_RES_POSE, 0) == GAKU_E_CONFLICT);
+        assert(camB.writeState(camB.context, mockCam, &lowWrite, GAKU_CAMERA_RES_POSE, leaseA) == GAKU_E_CAMERA_STALE_LEASE);
+
+        // Async handoff B <- A: B gets PENDING until A confirms release.
+        uint64_t leaseB = 0, epochB = 0;
+        uint32_t stateB = 0;
+        assert(authB.acquireLease(authB.context, mockCam, GAKU_CAMERA_RES_POSE | GAKU_CAMERA_RES_LENS,
+            GAKU_CAMERA_ACQUIRE_DEFAULT, &leaseB, &stateB, &epochB) == GAKU_E_CONFLICT);
+        assert(authB.acquireLease(authB.context, mockCam,
+            GAKU_CAMERA_RES_POSE | GAKU_CAMERA_RES_LENS | GAKU_CAMERA_RES_FOCUS | GAKU_CAMERA_RES_CINEMACHINE,
+            GAKU_CAMERA_ACQUIRE_REQUEST_HANDOFF, &leaseB, &stateB, &epochB) == GAKU_OK);
+        assert(s_releaseReqCount == 1 && s_lastReleaseLease == leaseA && stateB == GAKU_CAMERA_LEASE_PENDING);
+        assert(authA.confirmRelease(authA.context, leaseA, GAKU_OK) == GAKU_OK);
+        assert(authB.getLeaseState(authB.context, leaseB, &stateB, &epochB) == GAKU_OK);
+        assert(stateB == GAKU_CAMERA_LEASE_ACTIVE && epochB > epoch);
+
+        // A's stale lease cannot submit or re-acquire without handoff!
+        assert(authA.submitState(authA.context, leaseA, &desiredA) == GAKU_E_CAMERA_STALE_LEASE);
+        uint64_t staleTry = 0; uint32_t staleState = 0;
+        assert(authA.acquireLease(authA.context, mockCam, GAKU_CAMERA_RES_POSE,
+            GAKU_CAMERA_ACQUIRE_DEFAULT, &staleTry, &staleState, nullptr) == GAKU_E_CONFLICT);
+
+        // B writes its pose/FOV/nearClip, then releases with RESTORE_NATIVE -> restores baseline (1,2,3, fov=45) and notifies A!
+        GakuCameraDesiredStateV1 desiredB{
+            GAKU_CAMERA_AUTHORITY_VERSION, sizeof(GakuCameraDesiredStateV1),
+            GAKU_CAMERA_RES_POSE | GAKU_CAMERA_RES_LENS,
+            GAKU_CAMERA_RES_FOCUS | GAKU_CAMERA_RES_CINEMACHINE,
+            {50.f, 60.f, 70.f}, {0.f, 0.f, 0.f, 1.f}, 75.f, 5.f, 0.001f, 1000.f, GAKU_CAMERA_STATE_HAS_CLIP, 0u, 0u
+        };
+        assert(authB.submitState(authB.context, leaseB, &desiredB) == GAKU_OK);
+        assert(mockHwState.position[0] == 50.f && mockHwState.fov == 75.f && mockHwState.nearClipPlane == 0.001f);
+        assert(GakuLoader::CameraCoord::ShouldSuppressVldof());
+        assert(authB.releaseLease(authB.context, leaseB, GAKU_CAMERA_RELEASE_RESTORE_NATIVE) == GAKU_OK);
+        assert(mockHwState.position[0] == 1.0f && mockHwState.fov == 45.0f && mockHwState.nearClipPlane == 0.1f);
+        assert(s_availCount == 1);
+
+        // Synchronous handoff test: A re-acquires with autoConfirm=true, B immediately receives ACTIVE.
+        s_autoConfirm = true;
+        assert(authA.acquireLease(authA.context, mockCam, GAKU_CAMERA_RES_POSE,
+            GAKU_CAMERA_ACQUIRE_DEFAULT, &leaseA, &lstate, &epoch) == GAKU_OK);
+        assert(authB.acquireLease(authB.context, mockCam, GAKU_CAMERA_RES_POSE,
+            GAKU_CAMERA_ACQUIRE_REQUEST_HANDOFF, &leaseB, &stateB, &epochB) == GAKU_OK);
+        assert(stateB == GAKU_CAMERA_LEASE_ACTIVE);
+        assert(authB.releaseLease(authB.context, leaseB, GAKU_CAMERA_RELEASE_RESTORE_NATIVE) == GAKU_OK);
+
+        // Batch A: resourceMask permission enforcement (POSE-only lease cannot suppress VLDOF or hijack LENS/CINEMACHINE).
+        assert(authA.acquireLease(authA.context, mockCam, GAKU_CAMERA_RES_POSE,
+            GAKU_CAMERA_ACQUIRE_DEFAULT, &leaseA, &lstate, &epoch) == GAKU_OK);
+        GakuCameraDesiredStateV1 overreach = desiredB;
+        overreach.resourceMask = GAKU_CAMERA_RES_POSE | GAKU_CAMERA_RES_LENS | GAKU_CAMERA_RES_FOCUS | GAKU_CAMERA_RES_CINEMACHINE;
+        overreach.suppressMask = GAKU_CAMERA_RES_FOCUS | GAKU_CAMERA_RES_CINEMACHINE;
+        overreach.fov = 99.f;
+        assert(authA.submitState(authA.context, leaseA, &overreach) == GAKU_OK);
+        assert(!GakuLoader::CameraCoord::ShouldSuppressVldof());
+        const auto enforced = GakuLoader::CameraCoord::SnapshotEnforcement();
+        assert(enforced.desired.resourceMask == GAKU_CAMERA_RES_POSE && enforced.desired.suppressMask == 0u);
+        assert(mockHwState.fov == 45.f);
+        assert(authA.releaseLease(authA.context, leaseA, GAKU_CAMERA_RELEASE_RESTORE_NATIVE) == GAKU_OK);
+
+        // Batch A: revoked non-zero leaseId must fail writeState even when camera is Native.
+        assert(camA.writeState(camA.context, mockCam, &lowWrite, GAKU_CAMERA_RES_POSE, leaseA) == GAKU_E_CAMERA_STALE_LEASE);
+
+        // Batch A: retired owner cannot call cached camera or authority service tables.
+        GakuLoader::CameraCoord::RetireOwner(plugins[1].host.hostContext, "fixture.b");
+        assert(camB.isReady(camB.context) == 0u);
+        GakuCameraStateV1 st{};
+        st.abiVersion = GAKU_CAMERA_VERSION;
+        st.structSize = sizeof(st);
+        assert(camB.readState(camB.context, mockCam, sizeof(st), &st) == GAKU_E_SHUTTING_DOWN);
+        assert(camB.writeState(camB.context, mockCam, &lowWrite, GAKU_CAMERA_RES_POSE, 0) == GAKU_E_SHUTTING_DOWN);
+        assert(authB.acquireLease(authB.context, mockCam, GAKU_CAMERA_RES_POSE,
+            GAKU_CAMERA_ACQUIRE_DEFAULT, &leaseB, &stateB, &epochB) == GAKU_E_SHUTTING_DOWN);
+        GakuCameraAuthoritySnapshotV1 snap{};
+        snap.abiVersion = GAKU_CAMERA_AUTHORITY_VERSION;
+        snap.structSize = sizeof(snap);
+        assert(authB.getSnapshot(authB.context, sizeof(snap), &snap) == GAKU_E_SHUTTING_DOWN);
+
+        GakuLoader::CameraCoord::ClearRuntimeOps();
+    }
 
     // --- Shutdown ----------------------------------------------------------
     assert(enqueue() == GAKU_OK);

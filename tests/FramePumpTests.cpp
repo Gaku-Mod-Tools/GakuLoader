@@ -163,6 +163,13 @@ void Shutdown() {
     assert(shutdownRequested && "exit waited for workers before publishing cancellation");
 }
 }
+namespace CameraCoord {
+bool IsRequested() noexcept { return false; }
+}
+namespace CameraRuntime {
+bool EnsureInstalled() { return false; }
+void Shutdown() {}
+}
 }
 
 int main() {

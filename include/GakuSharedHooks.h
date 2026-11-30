@@ -27,7 +27,9 @@ enum GakuSharedSwapChainFlags {
     GAKU_SHARED_SWAPCHAIN_OVERLAY_TAIL = 1u << 0,
 };
 
-/* Optional service table extending host interoperability without changing GakuPlugin.h. */
+/* Experimental contract (GakuLoader-API 0.1.0 Developer Preview).
+   Optional service table extending host interoperability without changing
+   GakuPlugin.h; layout and semantics may evolve prior to stabilization in 1.0.0. */
 typedef struct GakuSharedHooksV1 {
     uint32_t abiVersion;
     uint32_t structSize;

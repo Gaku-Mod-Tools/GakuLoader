@@ -11,6 +11,7 @@
 #include "HostConfig.hpp"
 #include "LogLevel.hpp"
 #include "ActorEntry.hpp"
+#include "CameraCoordinator.hpp"
 #include "DesktopUi.hpp"
 #include "DesktopDialogs.hpp"
 #include "Hotkeys.hpp"
@@ -707,7 +708,12 @@ GakuStatus AcquireHookImpl(void* context, void* target, void* detour, void** ori
     const auto previous = g_hooks.find(target);
     if (previous != g_hooks.end()) {
         auto& lease = previous->second;
-        if (lease.owner != owner || lease.detour != detour || lease.enabled) return GAKU_E_CONFLICT;
+        if (lease.owner != owner || lease.detour != detour || lease.enabled) {
+            HostLogWarn("[Hooks] conflict acquiring %p for '%s' (held by '%s', enabled=%d)",
+                target, owner->id.c_str(), lease.owner ? lease.owner->id.c_str() : "?",
+                lease.enabled ? 1 : 0);
+            return GAKU_E_CONFLICT;
+        }
         *original = lease.original;
         if (MH_EnableHook(target) != MH_OK) return GAKU_E_INTERNAL;
         lease.enabled = true;
@@ -717,7 +723,11 @@ GakuStatus AcquireHookImpl(void* context, void* target, void* detour, void** ori
     if (initialized != MH_OK && initialized != MH_ERROR_ALREADY_INITIALIZED) return GAKU_E_INTERNAL;
     void* trampoline = nullptr;
     const auto created = MH_CreateHook(target, detour, &trampoline);
-    if (created == MH_ERROR_ALREADY_CREATED) return GAKU_E_CONFLICT;
+    if (created == MH_ERROR_ALREADY_CREATED) {
+        HostLogWarn("[Hooks] foreign hook conflict acquiring %p for '%s' (MH_ERROR_ALREADY_CREATED)",
+            target, owner->id.c_str());
+        return GAKU_E_CONFLICT;
+    }
     if (created != MH_OK) return GAKU_E_INTERNAL;
     // Publish the trampoline before patched code can enter its detour.
     *original = trampoline;
@@ -985,6 +995,7 @@ void RetireOwner(PluginOwner* owner) {
     Hotkeys::RetireOwner(owner);
     ActorEntry::RetireOwner(owner);
     RenderFrame::RetireOwner(owner);
+    CameraCoord::RetireOwner(owner, owner->id.c_str());
     size_t hooksLeft = 0;
     {
         std::lock_guard<std::mutex> lock(g_servicesMutex);
@@ -1417,6 +1428,14 @@ GakuStatus QueryService(void* context, const char* name, uint32_t version, uint3
             RegisterInputCaptureProbe, UnregisterInputCaptureProbe};
         return CopyServiceTable(&table, sizeof(table), version, size, output);
     }
+    if (strcmp(name, GAKU_SERVICE_CAMERA) == 0) {
+        if (!IsOwnerAccepting(context)) return GAKU_E_SHUTTING_DOWN;
+        return CameraCoord::GetCameraService(context, version, size, output);
+    }
+    if (strcmp(name, GAKU_SERVICE_CAMERA_AUTHORITY) == 0) {
+        if (!IsOwnerAccepting(context)) return GAKU_E_SHUTTING_DOWN;
+        return CameraCoord::GetAuthorityService(context, version, size, output);
+    }
     std::lock_guard<std::mutex> lock(g_servicesMutex);
     if (!static_cast<PluginOwner*>(context)->accepting) return GAKU_E_SHUTTING_DOWN;
     const auto found = g_services.find(name);
@@ -1549,6 +1568,7 @@ void ShutdownOnMainThread() {
         HostLogInfo("[Shutdown] retired plugin=%s total_ms=%llu", it->name.c_str(),
             static_cast<unsigned long long>(GetTickCount64() - pluginStarted));
     }
+    CameraCoord::Shutdown();
     g_initialized = false;
     g_shutdownPlugin.store(nullptr, std::memory_order_relaxed);
     g_shutdownPhaseTick.store(GetTickCount64(), std::memory_order_relaxed);
@@ -1588,10 +1608,29 @@ std::filesystem::path ConfigPath() {
     return g_configPath;
 }
 GakuStatus AcquireHostHook(void* target, void* detour, void** original) { return AcquireHook(&g_hostOwner, target, detour, original); }
+GakuStatus AcquireHostHookBatch(const GakuHookRequest* requests, uint32_t count) {
+    return AcquireBatch(&g_hostOwner, count, requests);
+}
 GakuStatus AcquireProcessLifetimeHostHook(void* target, void* detour, void** original) {
     return AcquireHookImpl(&g_hostOwner, target, detour, original, true);
 }
 GakuStatus ReleaseHostHook(void* target) { return ReleaseHook(&g_hostOwner, target); }
+bool IsOwnerAccepting(void* owner) noexcept {
+    if (!owner || g_shutdownRequested.load(std::memory_order_acquire)) return false;
+    if (owner == &g_hostOwner) return g_hostOwner.accepting.load(std::memory_order_acquire);
+    std::lock_guard<std::mutex> lock(g_servicesMutex);
+    if (g_owners.empty()) return true; // standalone coordinator unit tests without loaded plugins
+    for (const auto& entry : g_owners) {
+        if (entry.get() == owner) return entry->accepting.load(std::memory_order_acquire);
+    }
+    return true; // synthetic owner pointers in unit tests not backed by g_owners
+}
+void EnqueueHostMainTask(void (*callback)(void*), void* userData) noexcept {
+    if (!callback || g_shutdownRequested.load(std::memory_order_acquire)) return;
+    std::lock_guard<std::mutex> lock(g_servicesMutex);
+    if (g_shutdownRequested.load(std::memory_order_acquire) || !g_hostOwner.accepting) return;
+    g_tasks.push_back(QueuedTask{&g_hostOwner, callback, userData});
+}
 void BeginExitTeardown() {
     // From here on, owner retirement stops touching hook patches individually:
     // DisableOwnedHooksForExit disables every lease in one suspended window.
@@ -2068,6 +2107,9 @@ bool BindMainThread(DWORD threadId) {
     if (!threadId) return false;
     DWORD expected = 0;
     return g_mainThreadId.compare_exchange_strong(expected, threadId) || expected == threadId;
+}
+bool IsOnMainThread() noexcept {
+    return IsMainThread(nullptr) != 0;
 }
 
 void DispatchMainThreadTasks() {

@@ -39,6 +39,7 @@
     <ClCompile Include="HostTests.cpp" />
     <ClCompile Include="..\src\PluginHost.cpp" />
     <ClCompile Include="..\src\ActorEntry.cpp" />
+    <ClCompile Include="..\src\CameraCoordinator.cpp" />
     <ClCompile Include="..\src\Trace.cpp" />
     <ClCompile Include="..\src\CrashTrace.cpp" />
     <ClCompile Include="..\src\Hotkeys.cpp" />

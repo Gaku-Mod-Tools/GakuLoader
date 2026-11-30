@@ -56,6 +56,8 @@
     <ClCompile Include="src\Proxy.cpp" />
     <ClCompile Include="src\PluginHost.cpp" />
     <ClCompile Include="src\ActorEntry.cpp" />
+    <ClCompile Include="src\CameraCoordinator.cpp" />
+    <ClCompile Include="src\CameraRuntimeHooks.cpp" />
     <ClCompile Include="src\Trace.cpp" />
     <ClCompile Include="src\CrashTrace.cpp" />
     <ClCompile Include="src\Hotkeys.cpp" />
@@ -73,6 +75,8 @@
 
   <ItemGroup>
     <ClInclude Include="include\GakuPlugin.h" />
+    <ClInclude Include="include\GakuCamera.h" />
+    <ClInclude Include="include\GakuCameraAuthority.h" />
     <ClInclude Include="include\GakuSharedHooks.h" />
     <ClInclude Include="include\GakuPluginMetadata.h" />
     <ClInclude Include="include\GakuWebPanel.h" />
@@ -102,6 +106,8 @@
     <ClInclude Include="src\DesktopDialogs.hpp" />
     <ClInclude Include="src\DiagnosticBoundary.hpp" />
     <ClInclude Include="src\ActorEntry.hpp" />
+    <ClInclude Include="src\CameraCoordinator.hpp" />
+    <ClInclude Include="src\CameraRuntimeHooks.hpp" />
     <ClInclude Include="src\CrashTrace.hpp" />
     <ClInclude Include="src\ManagerBridge.hpp" />
     <ClInclude Include="src\ManagerBackend.hpp" />
