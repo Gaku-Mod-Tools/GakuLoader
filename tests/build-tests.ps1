@@ -36,7 +36,7 @@ New-Item -ItemType Directory -Path $logDir -Force | Out-Null
 $buildLog = Join-Path $logDir 'msvc-build.log'
 
 # Direct project entry keeps older VS2022 installations usable without .slnx support.
-$projects = @((Join-Path $repo 'GakuLoader.vcxproj')) +
+$projects = @((Join-Path $repo 'GakuLoader.vcxproj'), (Join-Path $repo 'GakuUpdater.vcxproj')) +
     @(Get-ChildItem -LiteralPath $PSScriptRoot -Filter '*.vcxproj' -File |
         Where-Object { $_.Name -ne 'PathsFixture.vcxproj' -and $_.Name -ne 'MetadataFixture.vcxproj' } | ForEach-Object { $_.FullName })
 Set-Content -LiteralPath $buildLog -Value '' -Encoding ASCII
@@ -74,7 +74,8 @@ $metadataFixtures = @(
     @{ name = 'broken-dep'; variant = 3 },
     @{ name = 'opt-cycle-a'; variant = 4 },
     @{ name = 'opt-cycle-b'; variant = 5 },
-    @{ name = 'aux-marker'; variant = 6 }
+    @{ name = 'aux-marker'; variant = 6 },
+    @{ name = 'sys-role'; variant = 7 }
 )
 foreach ($fixture in $metadataFixtures) {
     & $msbuild (Join-Path $PSScriptRoot 'MetadataFixture.vcxproj') "/p:Configuration=$Configuration" '/p:Platform=x64' `
@@ -92,10 +93,11 @@ $expected = @('host-tests.exe', 'minhook-isolation.exe', 'frame-pump-tests.exe',
     'web-panel-host-tests.exe',
     'diagnostic-boundary-tests.exe', 'c-abi-test.exe', 'desktop-ui-smoke.exe', 'desktop-appearance-tests.exe',
     'desktop-dialogs-tests.exe', 'desktop-file-drop-tests.exe', 'host-dialog-concurrency.exe', 'paths-tests.exe',
-    'plugin-metadata-tests.exe',
+    'plugin-metadata-tests.exe', 'update-engine-tests.exe',
     'paths-fixtures\paths-alpha.dll', 'paths-fixtures\paths-beta.dll', 'paths-fixtures\paths-uppercase.dll',
     'metadata-fixtures\zzz-base.dll', 'metadata-fixtures\aaa-consumer.dll', 'metadata-fixtures\broken-dep.dll',
-    'metadata-fixtures\opt-cycle-a.dll', 'metadata-fixtures\opt-cycle-b.dll', 'metadata-fixtures\aux-marker.dll')
+    'metadata-fixtures\opt-cycle-a.dll', 'metadata-fixtures\opt-cycle-b.dll', 'metadata-fixtures\aux-marker.dll',
+    'metadata-fixtures\sys-role.dll')
 foreach ($name in $expected) {
     if (-not (Test-Path (Join-Path $testDir $name))) {
         throw "Expected test binary missing: $(Join-Path $testDir $name)"

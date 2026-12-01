@@ -2,6 +2,7 @@
 #include "PluginMetadata.hpp"
 #include "DesktopUi.hpp"
 #include "GakuPluginMetadata.h"
+#include "GakuPluginManagement.h"
 #include <algorithm>
 #include <cassert>
 #include <cstdio>
@@ -399,12 +400,20 @@ void HostIntegrationChecks(const std::filesystem::path& root) {
     const auto iniPath = local / L"Configs" / L"gakuloader.ini";
     assert(WritePrivateProfileStringW(L"auxiliary", L"aux-marker.dll", L"true", iniPath.c_str()));
 
+    // Copy a plugin DLL to disabled-probe.dll and mark it disabled in INI before discovery.
+    const auto disabledProbePath = local / L"plugins" / L"disabled-probe.dll";
+    assert(std::filesystem::copy_file(
+        local / L"plugins" / L"opt-cycle-b.dll", disabledProbePath,
+        std::filesystem::copy_options::overwrite_existing));
+    assert(WritePrivateProfileStringW(L"plugins", L"disabled-probe.dll", L"false", iniPath.c_str()));
+
     GakuLoader::DisableHotkeyPollerForTest();
     GakuLoader::Initialize(root, local);
     GakuLoader::ActivatePlugins();
 
-    // aux-marker.dll must never be passed to LoadLibrary.
+    // aux-marker.dll and disabled-probe.dll must never be passed to LoadLibrary.
     assert(GetModuleHandleW(L"aux-marker.dll") == nullptr);
+    assert(GetModuleHandleW(L"disabled-probe.dll") == nullptr);
     assert(!std::filesystem::exists(local / L"plugins" / L"aux-marker.loaded"));
 
     // broken-dep.dll must be rejected and unloaded via FreeLibrary.
@@ -415,6 +424,7 @@ void HostIntegrationChecks(const std::filesystem::path& root) {
     const auto& broken = FindLoaded("meta.broken");
     const auto& optA = FindLoaded("meta.opt_cycle_a");
     const auto& optB = FindLoaded("meta.opt_cycle_b");
+    const auto& sysRole = FindLoaded("meta.sys_role");
 
     // aaa-consumer.dll activated AFTER zzz-base.dll and bound "meta.base/v1" + queried gakuloader.plugins.
     assert(LoadedIndex("meta.base") < LoadedIndex("meta.consumer"));
@@ -436,10 +446,49 @@ void HostIntegrationChecks(const std::filesystem::path& root) {
 
     assert(optA.activated && !optA.failed && optA.loadState == GAKU_PLUGIN_STATE_ACTIVATED);
     assert(optB.activated && !optB.failed && optB.loadState == GAKU_PLUGIN_STATE_ACTIVATED);
+    assert(sysRole.activated && !sysRole.failed && sysRole.isSystemPlugin && !base.isSystemPlugin);
+
+    // Exercise gakuloader.plugin-management host service directly via sysRole's host table.
+    GakuPluginManagementServiceV1 mgmt{};
+    assert(sysRole.host.queryService(sysRole.host.hostContext, GAKU_SERVICE_PLUGIN_MANAGEMENT,
+        GAKU_PLUGIN_MANAGEMENT_VERSION, sizeof(mgmt), &mgmt) == GAKU_OK);
+    uint32_t fileCount = 0;
+    assert(mgmt.getPluginFileCount(&fileCount) == GAKU_OK && fileCount >= 7u);
+    bool sawSys = false, sawDisabled = false, sawAux = false;
+    for (uint32_t i = 0; i < fileCount; ++i) {
+        GakuPluginFileEntryV1 entry{};
+        assert(mgmt.getPluginFileAt(i, sizeof(entry), &entry) == GAKU_OK);
+        if (_stricmp(entry.dllFilename, "sys-role.dll") == 0) {
+            sawSys = true;
+            assert((entry.flags & GAKU_PLUGIN_FILE_FLAG_SYSTEM_PLUGIN) != 0);
+            assert((entry.flags & GAKU_PLUGIN_FILE_FLAG_CONFIGURED_ENABLED) != 0);
+            assert(std::strcmp(entry.pluginId, "meta.sys_role") == 0);
+        } else if (_stricmp(entry.dllFilename, "disabled-probe.dll") == 0) {
+            sawDisabled = true;
+            assert(entry.state == GAKU_PLUGIN_STATE_DISABLED);
+            assert((entry.flags & GAKU_PLUGIN_FILE_FLAG_CONFIGURED_ENABLED) == 0);
+        } else if (_stricmp(entry.dllFilename, "aux-marker.dll") == 0) {
+            sawAux = true;
+            assert((entry.flags & GAKU_PLUGIN_FILE_FLAG_AUXILIARY) != 0);
+        }
+    }
+    assert(sawSys && sawDisabled && sawAux);
+
+    assert(mgmt.setPluginEnabled("disabled-probe.dll", 1u) == GAKU_OK);
+    assert(mgmt.setPendingUpdateBanner(3u, 1u, "Core + 2 plugins") == GAKU_OK);
+    assert(mgmt.armUpdaterOnExit(1u) == GAKU_OK);
+    GakuHostBuildInfoV1 buildInfo{};
+    assert(mgmt.getHostBuildInfo(sizeof(buildInfo), &buildInfo) == GAKU_OK);
+    assert(buildInfo.pendingUpdateCount == 3u && buildInfo.updaterArmedOnExit == 1u);
 
     GakuLoader::DesktopHostSnapshot snap;
     assert(GakuLoader::SnapshotDesktopHost(snap));
     assert(snap.activated && !snap.runtimeReady);
+    assert(snap.pluginConfigGeneration >= 1u);
+    assert(snap.pendingUpdateCount == 3u && snap.pendingCoreUpdater);
+    assert(snap.pendingUpdateSummary == "Core + 2 plugins");
+    assert(FindSnapshotPlugin(snap, "meta.sys_role").isSystemPlugin);
+    assert(!FindSnapshotPlugin(snap, "meta.base").isSystemPlugin);
     assert(std::find(snap.auxiliaryFiles.begin(), snap.auxiliaryFiles.end(), L"aux-marker.dll") !=
         snap.auxiliaryFiles.end());
 

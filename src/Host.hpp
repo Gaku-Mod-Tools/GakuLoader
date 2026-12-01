@@ -9,6 +9,7 @@
 #pragma once
 #include "GakuPlugin.h"
 #include "GakuPluginMetadata.h"
+#include "GakuPluginManagement.h"
 #include "GakuWebPanel.h"
 #include <filesystem>
 #include <string>
@@ -42,6 +43,7 @@ struct LoadedPlugin {
     bool activated{false};
     bool runtimeReady{false};
     bool failed{false};
+    bool isSystemPlugin{false};
     uint32_t loadState{GAKU_PLUGIN_STATE_QUERIED};
     std::string statusReason;
     bool hasMetadata{false};
@@ -97,7 +99,7 @@ bool TryDispatchDesktopFrame(void (*buildFrame)(void*), void* userData);
 void RunInCallbackGate(void (*body)(void*), void* userData);
 struct DesktopPluginPanel {
     std::string id, name, version;
-    bool activated{false}, runtimeReady{false}, failed{false}, hasPanel{false};
+    bool activated{false}, runtimeReady{false}, failed{false}, hasPanel{false}, isSystemPlugin{false};
     uint32_t loadState{GAKU_PLUGIN_STATE_NOT_FOUND};
     std::string dllFilename;
     std::string statusReason;
@@ -120,6 +122,10 @@ struct DesktopHostSnapshot {
     bool runtimeReady{false}, shuttingDown{false}, activated{false};
     std::vector<std::wstring> pluginFiles; // discovered DLL filenames, including disabled/rejected DLLs
     std::vector<std::wstring> auxiliaryFiles; // skipped auxiliary DLL filenames
+    uint32_t pluginConfigGeneration{0};
+    uint32_t pendingUpdateCount{0};
+    bool pendingCoreUpdater{false};
+    std::string pendingUpdateSummary;
 };
 // Non-blocking copies and selected-panel dispatch; UI never borrows the list.
 bool SnapshotDesktopHost(DesktopHostSnapshot& output);
@@ -150,6 +156,10 @@ void NotifyDiagnosticLogObservers(int32_t logType, int32_t logOption,
 bool CanShutdownOnCurrentThread();
 // Non-blocking snapshot for QuitGuard: never acquires callback/service gates.
 void LogShutdownProgress();
+
+using ExitRequesterFn = bool (*)();
+void SetExitRequester(ExitRequesterFn requester);
+void LaunchUpdaterIfArmed();
 
 void LogInfo(const char* fmt, ...);
 void LogWarn(const char* fmt, ...);

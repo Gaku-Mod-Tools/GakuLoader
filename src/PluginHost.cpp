@@ -33,6 +33,7 @@
 #include <array>
 #include <cwctype>
 #include <deque>
+#include <fstream>
 #include <map>
 #include <memory>
 #include <mutex>
@@ -58,8 +59,18 @@ std::vector<std::unique_ptr<PluginOwner>> g_owners;
 PluginOwner g_hostOwner{"gakuloader", true};
 std::recursive_mutex g_callbacks;
 std::atomic_uint g_mainWaiters{0};
-std::mutex g_servicesMutex, g_logMutex, g_pluginRegistryMutex;
+std::mutex g_servicesMutex, g_logMutex, g_pluginRegistryMutex, g_mgmtMutex;
+std::wstring g_gameRootW, g_localRootW, g_pluginsRootW;
+std::filesystem::path g_configPath, g_logPath;
 std::vector<GakuPluginSummaryV1> g_pluginRegistry;
+std::vector<GakuPluginFileEntryV1> g_pluginFileRegistry;
+std::atomic<uint32_t> g_pluginConfigGeneration{0};
+uint32_t g_pendingUpdateCount{0};
+bool g_pendingCoreUpdater{false};
+std::string g_pendingUpdateSummary;
+std::atomic_bool g_updaterArmedOnExit{false};
+std::atomic_bool g_updaterLaunched{false};
+std::atomic<ExitRequesterFn> g_exitRequester{nullptr};
 std::map<std::string, RegisteredService> g_services;
 std::map<void*, HookLease> g_hooks;
 std::deque<QueuedTask> g_tasks;
@@ -386,7 +397,14 @@ void CopyFixedString(char (&dst)[N], const std::string& src) {
 void SyncPluginRegistry() {
     std::vector<GakuPluginSummaryV1> entries;
     entries.reserve(g_plugins.size());
+    std::vector<bool> hasWebPanels;
+    hasWebPanels.reserve(g_plugins.size());
     for (const auto& plugin : g_plugins) {
+        GakuWebPanelServiceV1 webPanel{};
+        const bool hasWebPanel = plugin.handle != nullptr && !plugin.failed &&
+            QueryWebPanelService(plugin.id.c_str(), &webPanel) == GAKU_OK;
+        hasWebPanels.push_back(hasWebPanel);
+
         GakuPluginSummaryV1 summary{};
         summary.abiVersion = GAKU_PLUGINS_SERVICE_VERSION;
         summary.structSize = sizeof(GakuPluginSummaryV1);
@@ -398,8 +416,68 @@ void SyncPluginRegistry() {
         CopyFixedString(summary.subVersion, plugin.subVersion);
         entries.push_back(summary);
     }
+
+    auto narrowPathUtf8 = [](const std::wstring& wide) -> std::string {
+        if (wide.empty()) return {};
+        const int bytes = WideCharToMultiByte(CP_UTF8, 0, wide.c_str(), static_cast<int>(wide.size()),
+            nullptr, 0, nullptr, nullptr);
+        if (bytes <= 0) return {};
+        std::string out(static_cast<size_t>(bytes), '\0');
+        WideCharToMultiByte(CP_UTF8, 0, wide.c_str(), static_cast<int>(wide.size()), out.data(), bytes,
+            nullptr, nullptr);
+        return out;
+    };
+
+    std::vector<GakuPluginFileEntryV1> fileEntries;
+    fileEntries.reserve(g_pluginFiles.size() + g_auxiliaryFiles.size());
+    for (const auto& filenameW : g_pluginFiles) {
+        const std::string filenameUtf8 = narrowPathUtf8(filenameW);
+        GakuPluginFileEntryV1 entry{};
+        entry.abiVersion = GAKU_PLUGIN_MANAGEMENT_VERSION;
+        entry.structSize = sizeof(GakuPluginFileEntryV1);
+        CopyFixedString(entry.dllFilename, filenameUtf8);
+
+        size_t matchedIdx = g_plugins.size();
+        for (size_t i = 0; i < g_plugins.size(); ++i) {
+            if (!g_plugins[i].dllFilename.empty() &&
+                _stricmp(g_plugins[i].dllFilename.c_str(), filenameUtf8.c_str()) == 0) {
+                matchedIdx = i;
+                break;
+            }
+        }
+        if (matchedIdx < g_plugins.size()) {
+            const auto& plugin = g_plugins[matchedIdx];
+            entry.state = static_cast<GakuPluginLoadState>(plugin.loadState);
+            if (plugin.isSystemPlugin) entry.flags |= GAKU_PLUGIN_FILE_FLAG_SYSTEM_PLUGIN;
+            if (hasWebPanels[matchedIdx]) entry.flags |= GAKU_PLUGIN_FILE_FLAG_HAS_WEB_PANEL;
+            if (plugin.descriptor.onDesktopUi != nullptr) entry.flags |= GAKU_PLUGIN_FILE_FLAG_HAS_IMGUI_PANEL;
+            CopyFixedString(entry.pluginId, plugin.id);
+            CopyFixedString(entry.name, plugin.name);
+            CopyFixedString(entry.version, plugin.version);
+            CopyFixedString(entry.subVersion, plugin.subVersion);
+            CopyFixedString(entry.statusReason, plugin.statusReason);
+        } else {
+            const bool cfgEnabled = ReadConfigFlag(g_configPath, L"plugins", filenameW.c_str(), true);
+            entry.state = cfgEnabled ? GAKU_PLUGIN_STATE_FAILED : GAKU_PLUGIN_STATE_DISABLED;
+            CopyFixedString(entry.statusReason,
+                cfgEnabled ? "Failed to load or rejected during discovery" : "Disabled in gakuloader.ini");
+        }
+        fileEntries.push_back(entry);
+    }
+    for (const auto& auxW : g_auxiliaryFiles) {
+        GakuPluginFileEntryV1 entry{};
+        entry.abiVersion = GAKU_PLUGIN_MANAGEMENT_VERSION;
+        entry.structSize = sizeof(GakuPluginFileEntryV1);
+        entry.state = GAKU_PLUGIN_STATE_NOT_FOUND;
+        entry.flags = GAKU_PLUGIN_FILE_FLAG_AUXILIARY;
+        CopyFixedString(entry.dllFilename, narrowPathUtf8(auxW));
+        CopyFixedString(entry.statusReason, "Auxiliary DLL");
+        fileEntries.push_back(entry);
+    }
+
     std::lock_guard<std::mutex> lock(g_pluginRegistryMutex);
     g_pluginRegistry = std::move(entries);
+    g_pluginFileRegistry = std::move(fileEntries);
 }
 void PublishDesktopHostSnapshot() {
     auto result = std::make_shared<DesktopHostSnapshot>();
@@ -422,6 +500,7 @@ void PublishDesktopHostSnapshot() {
         panel.failed = plugin.failed;
         panel.hasPanel = plugin.handle != nullptr && !plugin.failed &&
             (plugin.descriptor.onDesktopUi != nullptr || hasWebPanel);
+        panel.isSystemPlugin = plugin.isSystemPlugin;
         panel.loadState = plugin.loadState;
         panel.dllFilename = plugin.dllFilename;
         panel.statusReason = plugin.statusReason;
@@ -453,8 +532,7 @@ std::atomic<uint64_t> g_frameTicks{0}, g_actorTicks{0};
 std::atomic<void*> g_lastActor{nullptr};
 std::atomic<ULONGLONG> g_shutdownPhaseTick{0};
 std::atomic<DWORD> g_mainThreadId{0};
-std::wstring g_gameRootW, g_localRootW, g_pluginsRootW;
-std::filesystem::path g_configPath, g_logPath;
+// Log path is initialized in Initialize().
 constexpr size_t kMaxTasks = 1024, kMaxServices = 64, kMaxServiceBytes = 65536;
 HANDLE g_hotkeyThread = nullptr, g_hotkeyStopEvent = nullptr;
 #if defined(GAKULOADER_TEST_SEAMS)
@@ -1237,6 +1315,144 @@ GakuStatus GetPluginAt(uint32_t index, uint32_t outputSize, GakuPluginSummaryV1*
     std::memcpy(output, &summary, sizeof(summary));
     return GAKU_OK;
 }
+std::string NarrowPathLocal(const std::wstring& wide) {
+    if (wide.empty()) return {};
+    const int bytes = WideCharToMultiByte(CP_UTF8, 0, wide.c_str(), static_cast<int>(wide.size()),
+        nullptr, 0, nullptr, nullptr);
+    if (bytes <= 0) return {};
+    std::string out(static_cast<size_t>(bytes), '\0');
+    WideCharToMultiByte(CP_UTF8, 0, wide.c_str(), static_cast<int>(wide.size()), out.data(), bytes,
+        nullptr, nullptr);
+    return out;
+}
+std::wstring WidenPathLocal(const char* utf8) {
+    if (!utf8 || !utf8[0]) return {};
+    const int len = static_cast<int>(std::strlen(utf8));
+    const int chars = MultiByteToWideChar(CP_UTF8, 0, utf8, len, nullptr, 0);
+    if (chars <= 0) return {};
+    std::wstring out(static_cast<size_t>(chars), L'\0');
+    MultiByteToWideChar(CP_UTF8, 0, utf8, len, out.data(), chars);
+    return out;
+}
+bool IsValidSafeDllFilename(const char* dllFilename) {
+    if (!dllFilename || !dllFilename[0]) return false;
+    const size_t len = std::strlen(dllFilename);
+    if (len < 5 || len > 255) return false;
+    for (size_t i = 0; i < len; ++i) {
+        const unsigned char c = static_cast<unsigned char>(dllFilename[i]);
+        if (c < 0x20 || c == '/' || c == '\\' || c == ':' || c == '*' ||
+            c == '?' || c == '"' || c == '<' || c == '>' || c == '|') {
+            return false;
+        }
+    }
+    if (std::strcmp(dllFilename, ".") == 0 || std::strcmp(dllFilename, "..") == 0) return false;
+    return _stricmp(dllFilename + (len - 4), ".dll") == 0;
+}
+bool ContainsPendingCoreUpdateInStaging(const std::filesystem::path& localRoot) {
+    std::error_code ec;
+    const auto pendingPath = localRoot / L"Staging" / L"pending-updates.json";
+    if (!std::filesystem::is_regular_file(pendingPath, ec)) return false;
+    std::ifstream in(pendingPath, std::ios::binary);
+    if (!in) return false;
+    std::string content((std::istreambuf_iterator<char>(in)), std::istreambuf_iterator<char>());
+    return content.find("\"requiresCoreUpdater\":true") != std::string::npos ||
+           content.find("\"requiresCoreUpdater\": true") != std::string::npos ||
+           content.find("\"kind\":\"loader\"") != std::string::npos ||
+           content.find("\"kind\": \"loader\"") != std::string::npos;
+}
+GakuStatus MgmtGetHostBuildInfo(uint32_t outputSize, GakuHostBuildInfoV1* output) {
+    if (!output) return GAKU_E_INVALID_ARGUMENT;
+    if (outputSize < sizeof(GakuHostBuildInfoV1)) return GAKU_E_SIZE;
+    const auto localRoot = std::filesystem::path(g_localRootW);
+    const auto stagingRoot = localRoot / L"Staging";
+    const auto updaterPath = localRoot / L"tools" / L"GakuUpdater.exe";
+    std::error_code ec;
+    const bool updaterExists = !g_localRootW.empty() && std::filesystem::is_regular_file(updaterPath, ec);
+
+    GakuHostBuildInfoV1 info{};
+    info.abiVersion = GAKU_PLUGIN_MANAGEMENT_VERSION;
+    info.structSize = sizeof(GakuHostBuildInfoV1);
+    info.pluginAbiVersion = GAKU_ABI_VERSION;
+    info.updaterPresent = updaterExists ? 1u : 0u;
+    {
+        std::lock_guard<std::mutex> lock(g_mgmtMutex);
+        info.pendingUpdateCount = g_pendingUpdateCount;
+    }
+    info.updaterArmedOnExit = g_updaterArmedOnExit.load(std::memory_order_acquire) ? 1u : 0u;
+    CopyFixedString(info.loaderVersion, GAKU_LOADER_VERSION);
+    CopyFixedString(info.gameRoot, NarrowPathLocal(g_gameRootW));
+    CopyFixedString(info.localRoot, NarrowPathLocal(g_localRootW));
+    CopyFixedString(info.pluginsRoot, NarrowPathLocal(g_pluginsRootW));
+    CopyFixedString(info.stagingRoot, g_localRootW.empty() ? std::string{} : NarrowPathLocal(stagingRoot.wstring()));
+    CopyFixedString(info.updaterPath, g_localRootW.empty() ? std::string{} : NarrowPathLocal(updaterPath.wstring()));
+    std::memcpy(output, &info, sizeof(info));
+    return GAKU_OK;
+}
+GakuStatus MgmtGetPluginFileCount(uint32_t* outCount) {
+    if (!outCount) return GAKU_E_INVALID_ARGUMENT;
+    std::lock_guard<std::mutex> lock(g_pluginRegistryMutex);
+    *outCount = static_cast<uint32_t>(g_pluginFileRegistry.size());
+    return GAKU_OK;
+}
+GakuStatus MgmtGetPluginFileAt(uint32_t index, uint32_t outputSize, GakuPluginFileEntryV1* output) {
+    if (!output) return GAKU_E_INVALID_ARGUMENT;
+    if (outputSize < sizeof(GakuPluginFileEntryV1)) return GAKU_E_SIZE;
+    GakuPluginFileEntryV1 entry{};
+    {
+        std::lock_guard<std::mutex> lock(g_pluginRegistryMutex);
+        if (index >= g_pluginFileRegistry.size()) return GAKU_E_INVALID_ARGUMENT;
+        entry = g_pluginFileRegistry[index];
+    }
+    if ((entry.flags & GAKU_PLUGIN_FILE_FLAG_AUXILIARY) == 0 && !g_configPath.empty()) {
+        const std::wstring wideName = WidenPathLocal(entry.dllFilename);
+        if (!wideName.empty() && ReadConfigFlag(g_configPath, L"plugins", wideName.c_str(), true)) {
+            entry.flags |= GAKU_PLUGIN_FILE_FLAG_CONFIGURED_ENABLED;
+        } else {
+            entry.flags &= ~GAKU_PLUGIN_FILE_FLAG_CONFIGURED_ENABLED;
+        }
+    }
+    std::memcpy(output, &entry, sizeof(entry));
+    return GAKU_OK;
+}
+GakuStatus MgmtSetPluginEnabled(const char* dllFilename, uint32_t enabled) {
+    if (!IsValidSafeDllFilename(dllFilename) || g_configPath.empty()) return GAKU_E_INVALID_ARGUMENT;
+    const std::wstring wideName = WidenPathLocal(dllFilename);
+    if (wideName.empty()) return GAKU_E_INVALID_ARGUMENT;
+    {
+        std::lock_guard<std::mutex> lock(g_mgmtMutex);
+        if (!WritePrivateProfileStringW(L"plugins", wideName.c_str(),
+                enabled != 0 ? L"true" : L"false", g_configPath.c_str())) {
+            return GAKU_E_INTERNAL;
+        }
+    }
+    g_pluginConfigGeneration.fetch_add(1, std::memory_order_acq_rel);
+    return GAKU_OK;
+}
+GakuStatus MgmtSetPendingUpdateBanner(uint32_t pendingCount, uint32_t requiresCoreUpdater, const char* summaryUtf8) {
+    std::lock_guard<std::mutex> lock(g_mgmtMutex);
+    g_pendingUpdateCount = pendingCount;
+    g_pendingCoreUpdater = (requiresCoreUpdater != 0);
+    if (summaryUtf8 && summaryUtf8[0]) {
+        std::string s(summaryUtf8);
+        if (s.size() > 256) s.resize(256);
+        g_pendingUpdateSummary = std::move(s);
+    } else {
+        g_pendingUpdateSummary.clear();
+    }
+    return GAKU_OK;
+}
+GakuStatus MgmtArmUpdaterOnExit(uint32_t armed) {
+    g_updaterArmedOnExit.store(armed != 0, std::memory_order_release);
+    return GAKU_OK;
+}
+GakuStatus MgmtRequestExitAndApplyUpdates(uint32_t launchUpdaterOnExit) {
+    if (launchUpdaterOnExit != 0) {
+        g_updaterArmedOnExit.store(true, std::memory_order_release);
+    }
+    const auto requester = g_exitRequester.load(std::memory_order_acquire);
+    if (!requester) return GAKU_E_UNAVAILABLE;
+    return requester() ? GAKU_OK : GAKU_E_UNAVAILABLE;
+}
 GakuStatus AcquireSharedSwapChainHook(
     void* context, void* target, void* detour, void** original, uint32_t flags) {
     if (!context || !target || !detour || !original) return GAKU_E_INVALID_ARGUMENT;
@@ -1420,6 +1636,14 @@ GakuStatus QueryService(void* context, const char* name, uint32_t version, uint3
     if (strcmp(name, GAKU_SERVICE_PLUGINS) == 0) {
         const GakuPluginsServiceV1 table{GAKU_PLUGINS_SERVICE_VERSION, sizeof(GakuPluginsServiceV1),
             GetHostInfo, FindPlugin, GetPluginAt};
+        return CopyServiceTable(&table, sizeof(table), version, size, output);
+    }
+    if (strcmp(name, GAKU_SERVICE_PLUGIN_MANAGEMENT) == 0) {
+        const GakuPluginManagementServiceV1 table{
+            GAKU_PLUGIN_MANAGEMENT_VERSION, sizeof(GakuPluginManagementServiceV1),
+            MgmtGetHostBuildInfo, MgmtGetPluginFileCount, MgmtGetPluginFileAt,
+            MgmtSetPluginEnabled, MgmtSetPendingUpdateBanner,
+            MgmtArmUpdaterOnExit, MgmtRequestExitAndApplyUpdates};
         return CopyServiceTable(&table, sizeof(table), version, size, output);
     }
     if (strcmp(name, GAKU_SERVICE_SHARED_HOOKS) == 0) {
@@ -1934,6 +2158,18 @@ void ActivatePlugins() {
             HostLogError("Duplicate plugin id %s; skipping %ls", plugin.id.c_str(), filename.c_str());
             FreeLibrary(module); continue;
         }
+        const auto queryRole = reinterpret_cast<FnGakuPlugin_QueryRole>(
+            GetProcAddress(module, "GakuPlugin_QueryRole"));
+        if (queryRole) {
+            GakuPluginRoleV1 rawRole{};
+            const auto roleStatus = queryRole(GAKU_PLUGIN_ROLE_ABI_VERSION, sizeof(rawRole), &rawRole);
+            if (roleStatus == GAKU_OK &&
+                rawRole.abiVersion == GAKU_PLUGIN_ROLE_ABI_VERSION &&
+                rawRole.structSize >= sizeof(GakuPluginRoleV1) &&
+                rawRole.role == GAKU_PLUGIN_ROLE_SYSTEM) {
+                plugin.isSystemPlugin = true;
+            }
+        }
         const auto queryMeta = reinterpret_cast<FnGakuPlugin_QueryMetadata>(
             GetProcAddress(module, "GakuPlugin_QueryMetadata"));
         if (queryMeta) {
@@ -2220,6 +2456,13 @@ bool SnapshotDesktopHost(DesktopHostSnapshot& output) {
     if (!snapshot) return false;
     output = *snapshot;
     output.shuttingDown = g_shutdownRequested.load(std::memory_order_acquire);
+    output.pluginConfigGeneration = g_pluginConfigGeneration.load(std::memory_order_acquire);
+    {
+        std::lock_guard<std::mutex> lock(g_mgmtMutex);
+        output.pendingUpdateCount = g_pendingUpdateCount;
+        output.pendingCoreUpdater = g_pendingCoreUpdater;
+        output.pendingUpdateSummary = g_pendingUpdateSummary;
+    }
     return true;
 }
 void DispatchDesktopPanel(const char* pluginId) {
@@ -2280,6 +2523,48 @@ void Shutdown() {
     CloseLog();
 }
 void RequestShutdown() { g_shutdownRequested.store(true, std::memory_order_release); }
+void SetExitRequester(ExitRequesterFn requester) { g_exitRequester.store(requester, std::memory_order_release); }
+void LaunchUpdaterIfArmed() {
+    if (g_localRootW.empty() || g_gameRootW.empty()) return;
+    const std::filesystem::path localRoot(g_localRootW);
+    const bool armed = g_updaterArmedOnExit.load(std::memory_order_acquire) ||
+                       ContainsPendingCoreUpdateInStaging(localRoot);
+    if (!armed) return;
+    if (g_updaterLaunched.exchange(true, std::memory_order_acq_rel)) return;
+
+    const auto updaterPath = localRoot / L"tools" / L"GakuUpdater.exe";
+    std::error_code ec;
+    if (!std::filesystem::is_regular_file(updaterPath, ec)) {
+        HostLogWarn("[Updater] Armed on exit but GakuUpdater.exe missing: %ls", updaterPath.c_str());
+        return;
+    }
+
+    const std::wstring cmdLine = L"\"" + updaterPath.wstring() + L"\" --wait-pid " +
+        std::to_wstring(GetCurrentProcessId()) + L" --game-root \"" + g_gameRootW +
+        L"\" --local-root \"" + g_localRootW + L"\"";
+    std::vector<wchar_t> cmdBuf(cmdLine.begin(), cmdLine.end());
+    cmdBuf.push_back(L'\0');
+
+    STARTUPINFOW si{};
+    si.cb = sizeof(si);
+    PROCESS_INFORMATION pi{};
+    DWORD flags = CREATE_BREAKAWAY_FROM_JOB | DETACHED_PROCESS | CREATE_NO_WINDOW;
+    BOOL spawned = CreateProcessW(updaterPath.c_str(), cmdBuf.data(), nullptr, nullptr, FALSE,
+        flags, nullptr, g_localRootW.c_str(), &si, &pi);
+    if (!spawned && GetLastError() == ERROR_ACCESS_DENIED) {
+        flags = DETACHED_PROCESS | CREATE_NO_WINDOW;
+        spawned = CreateProcessW(updaterPath.c_str(), cmdBuf.data(), nullptr, nullptr, FALSE,
+            flags, nullptr, g_localRootW.c_str(), &si, &pi);
+    }
+    if (spawned) {
+        HostLogInfo("[Updater] Spawned GakuUpdater.exe (pid=%lu) for exit-time apply",
+            static_cast<unsigned long>(pi.dwProcessId));
+        CloseHandle(pi.hThread);
+        CloseHandle(pi.hProcess);
+    } else {
+        HostLogError("[Updater] Failed to spawn GakuUpdater.exe (Win32=%lu)", GetLastError());
+    }
+}
 const std::vector<LoadedPlugin>& GetLoadedPlugins() { return g_plugins; }
 
 #if defined(GAKULOADER_TEST_SEAMS)

@@ -15,8 +15,41 @@
 #include "QuitGuard.hpp"
 #include "DesktopUi.hpp"
 #include "HostConfig.hpp"
+#include "UpdateCrypto.hpp"
+#include "UpdateStaging.hpp"
 
 namespace {
+
+void ApplyPreLoadStagedUpdates(
+    const std::filesystem::path& gameRoot,
+    const std::filesystem::path& localRoot) {
+    try {
+        GakuLoader::UpdateStaging::CleanupOldUpdaterBinary(localRoot);
+        if (!GakuLoader::UpdateStaging::HasPendingUpdatesFile(localRoot)) return;
+        GakuLoader::UpdateStaging::ApplySummary summary;
+        std::string fatalErr;
+        const bool ok = GakuLoader::UpdateStaging::ApplyPendingUpdates(
+            gameRoot, localRoot, GakuLoader::UpdateStaging::ApplyMode::PreLoadPluginsOnly,
+            GakuLoader::UpdateCrypto::kOfficialReleasePublicKeyBase64, summary, fatalErr);
+        if (!fatalErr.empty()) {
+            GakuLoader::LogError("[Staging] Pre-load staging error: %s", fatalErr.c_str());
+        } else {
+            GakuLoader::LogInfo(
+                "[Staging] Pre-load staging finished: applied=%zu deferred=%zu failed=%zu ok=%d",
+                summary.appliedCount, summary.deferredCount, summary.failedCount, ok ? 1 : 0);
+            for (const auto& r : summary.results) {
+                if (!r.succeeded && !r.deferred) {
+                    GakuLoader::LogWarn("[Staging] tx=%s (%s) failed (rolledBack=%d): %s",
+                        r.txId.c_str(), r.packageId.c_str(), r.rolledBack ? 1 : 0, r.error.c_str());
+                }
+            }
+        }
+    } catch (const std::exception& e) {
+        GakuLoader::LogError("[Staging] Exception during pre-load staging: %s", e.what());
+    } catch (...) {
+        GakuLoader::LogError("[Staging] Unknown exception during pre-load staging");
+    }
+}
 
 bool g_isGameProcess = false;
 
@@ -66,6 +99,7 @@ DWORD WINAPI LoaderStartupThread(LPVOID) {
     }
     try {
         GakuLoader::Initialize(gameRoot, localRoot);
+        ApplyPreLoadStagedUpdates(gameRoot, localRoot);
         // Arm the pre-Vuplex startup boundary and exit guard before
         // DesktopUi/ActivatePlugins spend seconds loading plugins, so Unity
         // cannot race past VuplexWebViewWindows.dll into the UI.

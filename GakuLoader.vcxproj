@@ -41,7 +41,7 @@
       <PreprocessorDefinitions>_USRDLL;%(PreprocessorDefinitions)</PreprocessorDefinitions>
     </ClCompile>
     <Link>
-      <AdditionalDependencies>d3d11.lib;dxgi.lib;d3dcompiler.lib;imm32.lib;dwmapi.lib;gdi32.lib;ole32.lib;uuid.lib;shell32.lib;user32.lib;%(AdditionalDependencies)</AdditionalDependencies>
+      <AdditionalDependencies>bcrypt.lib;d3d11.lib;dxgi.lib;d3dcompiler.lib;imm32.lib;dwmapi.lib;gdi32.lib;ole32.lib;uuid.lib;shell32.lib;user32.lib;%(AdditionalDependencies)</AdditionalDependencies>
       <!-- 中间产物不落在 build\ 根目录，那里只放发布物 -->
       <ImportLibrary>$(GakuBuildDir)lib\$(Configuration)\version.lib</ImportLibrary>
     </Link>
@@ -71,6 +71,8 @@
     <ClCompile Include="src\ManagerBridge.cpp" />
     <ClCompile Include="src\ManagerBackend.cpp" />
     <ClCompile Include="src\WebView2Ui.cpp" />
+    <ClCompile Include="src\UpdateCrypto.cpp" />
+    <ClCompile Include="src\UpdateStaging.cpp" />
   </ItemGroup>
 
   <ItemGroup>
@@ -80,6 +82,7 @@
     <ClInclude Include="include\GakuRenderCoordination.h" />
     <ClInclude Include="include\GakuSharedHooks.h" />
     <ClInclude Include="include\GakuPluginMetadata.h" />
+    <ClInclude Include="include\GakuPluginManagement.h" />
     <ClInclude Include="include\GakuWebPanel.h" />
     <ClInclude Include="include\GakuFileDrop.h" />
     <ClInclude Include="include\GakuPaths.h" />
@@ -113,6 +116,8 @@
     <ClInclude Include="src\ManagerBridge.hpp" />
     <ClInclude Include="src\ManagerBackend.hpp" />
     <ClInclude Include="src\WebView2Ui.hpp" />
+    <ClInclude Include="src\UpdateCrypto.hpp" />
+    <ClInclude Include="src\UpdateStaging.hpp" />
   </ItemGroup>
 
   <ItemGroup>

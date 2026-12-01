@@ -11,7 +11,7 @@ $outputDir = Join-Path $repo 'build\plugin-metadata-tests'
 New-Item -ItemType Directory -Path $outputDir -Force | Out-Null
 $runDir = Join-Path $outputDir ([Guid]::NewGuid().ToString('N'))
 $testRoot = Initialize-GakuTestRoot (Join-Path $runDir 'game-root')
-$fixtureNames = @('zzz-base.dll', 'aaa-consumer.dll', 'broken-dep.dll', 'opt-cycle-a.dll', 'opt-cycle-b.dll', 'aux-marker.dll')
+$fixtureNames = @('zzz-base.dll', 'aaa-consumer.dll', 'broken-dep.dll', 'opt-cycle-a.dll', 'opt-cycle-b.dll', 'aux-marker.dll', 'sys-role.dll')
 $pluginDir = Assert-GakuPluginDir (Join-Path $testRoot 'GakuLoader\plugins') $fixtureNames
 $fixtures = @()
 foreach ($name in $fixtureNames) {

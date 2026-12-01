@@ -1,4 +1,5 @@
 #include "GakuPluginMetadata.h"
+#include "GakuPluginManagement.h"
 #include <cstring>
 #include <string>
 #include <windows.h>
@@ -252,6 +253,62 @@ GakuStatus Activate(const GakuHostApi* host, void** state) {
 GakuStatus FillMetadata(GakuPluginMetadataV1* output) {
     output->dependencyCount = 1u;
     output->dependencies = kDependencies;
+    return GAKU_OK;
+}
+
+#elif METADATA_FIXTURE_VARIANT == 7
+constexpr const char* kId = "meta.sys_role";
+constexpr const char* kName = "Metadata System Role";
+constexpr const char* kVersion = "1.0.0";
+
+GakuStatus Activate(const GakuHostApi* host, void** state) {
+    if (!host || !state || host->abiVersion != GAKU_ABI_VERSION ||
+        host->structSize < sizeof(GakuHostApi) || !host->queryService) {
+        return GAKU_E_INVALID_ARGUMENT;
+    }
+    *state = nullptr;
+
+    GakuPluginManagementServiceV1 mgmt{};
+    if (host->queryService(host->hostContext, GAKU_SERVICE_PLUGIN_MANAGEMENT,
+            GAKU_PLUGIN_MANAGEMENT_VERSION, sizeof(mgmt), &mgmt) != GAKU_OK ||
+        !mgmt.getHostBuildInfo || !mgmt.getPluginFileCount || !mgmt.getPluginFileAt ||
+        !mgmt.setPluginEnabled || !mgmt.setPendingUpdateBanner ||
+        !mgmt.armUpdaterOnExit || !mgmt.requestExitAndApplyUpdates) {
+        return GAKU_E_UNAVAILABLE;
+    }
+
+    GakuHostBuildInfoV1 buildInfo{};
+    if (mgmt.getHostBuildInfo(sizeof(buildInfo), &buildInfo) != GAKU_OK ||
+        buildInfo.abiVersion != GAKU_PLUGIN_MANAGEMENT_VERSION ||
+        buildInfo.structSize != sizeof(GakuHostBuildInfoV1) ||
+        buildInfo.pluginAbiVersion != GAKU_ABI_VERSION ||
+        std::strcmp(buildInfo.loaderVersion, GAKU_LOADER_VERSION) != 0 ||
+        buildInfo.stagingRoot[0] == '\0' ||
+        buildInfo.updaterPath[0] == '\0') {
+        return GAKU_E_INTERNAL;
+    }
+
+    if (mgmt.setPluginEnabled("../escape.dll", 0u) != GAKU_E_INVALID_ARGUMENT) {
+        return GAKU_E_INTERNAL;
+    }
+
+    return GAKU_OK;
+}
+
+GakuStatus FillMetadata(GakuPluginMetadataV1* output) {
+    output->summary = "System role fixture";
+    return GAKU_OK;
+}
+
+extern "C" GAKU_PLUGIN_EXPORT GakuStatus GakuPlugin_QueryRole(
+    uint32_t requestedAbi, uint32_t outputSize, GakuPluginRoleV1* output) {
+    if (requestedAbi != GAKU_PLUGIN_ROLE_ABI_VERSION) return GAKU_E_VERSION;
+    if (!output) return GAKU_E_INVALID_ARGUMENT;
+    if (outputSize < sizeof(*output)) return GAKU_E_SIZE;
+    output->abiVersion = GAKU_PLUGIN_ROLE_ABI_VERSION;
+    output->structSize = sizeof(*output);
+    output->role = GAKU_PLUGIN_ROLE_SYSTEM;
+    output->flags = 0u;
     return GAKU_OK;
 }
 

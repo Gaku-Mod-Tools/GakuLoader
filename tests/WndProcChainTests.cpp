@@ -79,6 +79,8 @@ void LogError(const char*, ...) {}
 void LogDebug(const char*, ...) {}
 void Shutdown() {}
 void LogShutdownProgress() {}
+void SetExitRequester(ExitRequesterFn) {}
+void LaunchUpdaterIfArmed() {}
 UnityQuitPhase GetUnityQuitPhase() { return UnityQuitPhase::Idle; }
 
 // Expose QuitGuard.cpp's anonymous-namespace chain state to the test. QuitGuard

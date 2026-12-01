@@ -1,5 +1,6 @@
 #include "GakuPlugin.h"
 #include "GakuPluginMetadata.h"
+#include "GakuPluginManagement.h"
 #include "GakuFileDrop.h"
 #include "GakuProcessLifetimeHooks.h"
 #include "GakuPaths.h"
@@ -190,5 +191,30 @@ _Static_assert(offsetof(GakuCameraAuthorityServiceV1, getSnapshot) == 72, "autho
 _Static_assert(GAKU_RENDER_COORDINATION_VERSION == 1u, "render coordination abi version");
 _Static_assert(sizeof(GakuRenderCoordinationCallbacksV1) == 64, "render coord callbacks v1 layout");
 _Static_assert(sizeof(GakuRenderCoordinationServiceV1) == 72, "render coord service v1 layout");
+
+_Static_assert(GAKU_PLUGIN_ROLE_ABI_VERSION == 1u, "plugin role abi version");
+_Static_assert(GAKU_PLUGIN_ROLE_STANDARD == 0u && GAKU_PLUGIN_ROLE_SYSTEM == 1u, "stable plugin roles");
+_Static_assert(sizeof(GakuPluginRoleV1) == 16, "plugin role v1 layout");
+_Static_assert(offsetof(GakuPluginRoleV1, abiVersion) == 0, "role abiVersion");
+_Static_assert(offsetof(GakuPluginRoleV1, structSize) == 4, "role structSize");
+_Static_assert(offsetof(GakuPluginRoleV1, role) == 8, "role value");
+_Static_assert(offsetof(GakuPluginRoleV1, flags) == 12, "role flags");
+_Static_assert(GAKU_PLUGIN_MANAGEMENT_VERSION == 1u, "plugin management service version");
+_Static_assert(sizeof(GakuHostBuildInfoV1) == 2648, "host build info v1 layout");
+_Static_assert(offsetof(GakuHostBuildInfoV1, loaderVersion) == 24, "host build info loaderVersion");
+_Static_assert(offsetof(GakuHostBuildInfoV1, updaterPath) == 2136, "host build info updaterPath");
+_Static_assert(sizeof(GakuPluginFileEntryV1) == 856, "plugin file entry v1 layout");
+_Static_assert(offsetof(GakuPluginFileEntryV1, state) == 8, "file entry state");
+_Static_assert(offsetof(GakuPluginFileEntryV1, flags) == 12, "file entry flags");
+_Static_assert(offsetof(GakuPluginFileEntryV1, dllFilename) == 16, "file entry dllFilename");
+_Static_assert(offsetof(GakuPluginFileEntryV1, statusReason) == 597, "file entry statusReason");
+_Static_assert(sizeof(GakuPluginManagementServiceV1) == 64, "plugin management service v1 layout");
+_Static_assert(offsetof(GakuPluginManagementServiceV1, getHostBuildInfo) == 8, "mgmt getHostBuildInfo");
+_Static_assert(offsetof(GakuPluginManagementServiceV1, getPluginFileCount) == 16, "mgmt getPluginFileCount");
+_Static_assert(offsetof(GakuPluginManagementServiceV1, getPluginFileAt) == 24, "mgmt getPluginFileAt");
+_Static_assert(offsetof(GakuPluginManagementServiceV1, setPluginEnabled) == 32, "mgmt setPluginEnabled");
+_Static_assert(offsetof(GakuPluginManagementServiceV1, setPendingUpdateBanner) == 40, "mgmt setPendingUpdateBanner");
+_Static_assert(offsetof(GakuPluginManagementServiceV1, armUpdaterOnExit) == 48, "mgmt armUpdaterOnExit");
+_Static_assert(offsetof(GakuPluginManagementServiceV1, requestExitAndApplyUpdates) == 56, "mgmt requestExitAndApplyUpdates");
 
 int main(void) { return GAKU_ABI_VERSION == 1u ? 0 : 1; }

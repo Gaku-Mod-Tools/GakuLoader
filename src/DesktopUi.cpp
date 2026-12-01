@@ -1396,9 +1396,11 @@ void DrawSettingsPage(const DesktopHostSnapshot& snapshot) {
     struct PluginSetting { std::wstring filename; std::string label; bool enabled; };
     static std::vector<PluginSetting> plugins;
     static std::vector<std::wstring> knownFiles;
-    if (knownFiles != snapshot.pluginFiles && !g_managerAction) {
+    static uint32_t knownConfigGen = 0;
+    if ((knownFiles != snapshot.pluginFiles || knownConfigGen != snapshot.pluginConfigGeneration) && !g_managerAction) {
         const auto files = snapshot.pluginFiles;
-        g_managerAction = [files] {
+        const uint32_t gen = snapshot.pluginConfigGeneration;
+        g_managerAction = [files, gen] {
             plugins.clear();
             for (const auto& filename : files) {
                 const auto utf8 = std::filesystem::path(filename).u8string();
@@ -1406,6 +1408,7 @@ void DrawSettingsPage(const DesktopHostSnapshot& snapshot) {
                     ReadConfigFlag(ConfigPath(), L"plugins", filename.c_str(), true)});
             }
             knownFiles = files;
+            knownConfigGen = gen;
         };
     }
     ImGui::Spacing(); ImGui::Separator(); ImGui::TextUnformatted(T(Key::PluginEnable));
@@ -1471,6 +1474,13 @@ void DrawSettingsPage(const DesktopHostSnapshot& snapshot) {
                 }
                 ImGui::Unindent();
             }
+            if (matched->isSystemPlugin && !plugin.enabled) {
+                ImGui::Indent();
+                ImGui::PushStyleColor(ImGuiCol_Text, SemanticColor(SemanticTone::Amber));
+                ImGui::TextWrapped("%s", T(Key::SystemPluginDisableWarn));
+                ImGui::PopStyleColor();
+                ImGui::Unindent();
+            }
         }
     }
 }
@@ -1507,7 +1517,15 @@ void DrawHostShell(bool pluginGateHeld) {
             ImGui::EndMenu();
         }
         if (ImGui::BeginMenu(Label(Key::Plugins, "PluginsMenu").c_str())) {
+            bool hasSystemMenu = false;
             for (const auto& plugin : g_hostSnapshot.plugins) {
+                if (!plugin.isSystemPlugin) continue;
+                hasSystemMenu = true;
+                if (ImGui::MenuItem(plugin.name.c_str(), nullptr, g_selectedPlugin == plugin.id)) g_selectedPlugin = plugin.id;
+            }
+            if (hasSystemMenu) ImGui::Separator();
+            for (const auto& plugin : g_hostSnapshot.plugins) {
+                if (plugin.isSystemPlugin) continue;
                 if (ImGui::MenuItem(plugin.name.c_str(), nullptr, g_selectedPlugin == plugin.id)) g_selectedPlugin = plugin.id;
             }
             ImGui::EndMenu();
@@ -1519,9 +1537,23 @@ void DrawHostShell(bool pluginGateHeld) {
     ImGui::BeginChild("##PluginNavigation", ImVec2(navWidth, -footer), true);
     if (ImGui::Selectable(Label(Key::Manager, "ManagerNav").c_str(), g_selectedPlugin == kManagerPanel)) g_selectedPlugin = kManagerPanel;
     InspectUiItem("nav.Manager", g_selectedPlugin == kManagerPanel ? "selected" : "");
+    const bool hasSystemNav = std::any_of(g_hostSnapshot.plugins.begin(), g_hostSnapshot.plugins.end(),
+        [](const DesktopPluginPanel& p) { return p.isSystemPlugin; });
+    if (hasSystemNav) {
+        ImGui::Separator();
+        ImGui::TextUnformatted(T(Key::SystemPlugins));
+        for (const auto& plugin : g_hostSnapshot.plugins) {
+            if (!plugin.isSystemPlugin) continue;
+            ImGui::PushID(plugin.id.c_str());
+            if (ImGui::Selectable(plugin.name.c_str(), g_selectedPlugin == plugin.id)) g_selectedPlugin = plugin.id;
+            InspectUiItem(("nav." + plugin.id).c_str(), g_selectedPlugin == plugin.id ? "selected" : "");
+            ImGui::PopID();
+        }
+    }
     ImGui::Separator();
     ImGui::TextUnformatted(T(Key::Plugins));
     for (const auto& plugin : g_hostSnapshot.plugins) {
+        if (plugin.isSystemPlugin) continue;
         ImGui::PushID(plugin.id.c_str());
         if (ImGui::Selectable(plugin.name.c_str(), g_selectedPlugin == plugin.id)) g_selectedPlugin = plugin.id;
         InspectUiItem(("nav." + plugin.id).c_str(), g_selectedPlugin == plugin.id ? "selected" : "");
@@ -1656,6 +1688,15 @@ void DrawHostShell(bool pluginGateHeld) {
     ImGui::EndChild();
     ImGui::Text("GakuLoader: %zu | Gakumas: %s", g_hostSnapshot.plugins.size(),
         T(g_hostSnapshot.shuttingDown ? Key::Stopping : g_hostSnapshot.runtimeReady ? Key::Ready : Key::Waiting));
+    if (g_hostSnapshot.pendingUpdateCount > 0) {
+        ImGui::SameLine();
+        ImGui::PushStyleColor(ImGuiCol_Text, SemanticColor(SemanticTone::Amber));
+        ImGui::Text("| %s (%u)", T(Key::PendingUpdatesBanner), g_hostSnapshot.pendingUpdateCount);
+        ImGui::PopStyleColor();
+        if (!g_hostSnapshot.pendingUpdateSummary.empty() && ImGui::IsItemHovered()) {
+            ImGui::SetTooltip("%s", g_hostSnapshot.pendingUpdateSummary.c_str());
+        }
+    }
     ImGui::End();
 }
 // Atlas rebuild, live appearance apply and deferred save. Runs under a

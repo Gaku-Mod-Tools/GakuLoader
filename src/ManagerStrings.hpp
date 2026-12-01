@@ -37,6 +37,7 @@ enum class Key {
     License, MinLoaderVersion, Summary, Links, Repository, ReleasePage, IssuesPage,
     OpenLink, CopyLink, Copied, Dependencies, NoDependencies, Required, Optional,
     ConflictState, Satisfied, Missing, Mismatch, CycleDegraded, RequiredBy, DisableDepWarning,
+    SystemPlugins, PendingUpdatesBanner, SystemPluginDisableWarn,
     CountKeys
 };
 inline const char* Text(Key key) {
@@ -128,7 +129,10 @@ inline const char* Text(Key key) {
         {"Version mismatch", "版本不匹配", "版本不相符", "バージョン不一致"},
         {"cycle degraded", "循环依赖降级", "循環相依降級", "循環依存縮退"},
         {"Required by", "被以下插件依赖", "被以下外掛程式相依", "依存元プラグイン"},
-        {"Disabling this plugin will prevent dependent plugins from activating on the next start.", "禁用此插件将导致依赖它的插件在下次启动时无法激活。", "停用此外掛程式將導致相依於它的外掛程式在下次啟動時無法啟用。", "このプラグインを無効にすると、依存するプラグインが次回起動時に有効化されなくなります。"}
+        {"Disabling this plugin will prevent dependent plugins from activating on the next start.", "禁用此插件将导致依赖它的插件在下次启动时无法激活。", "停用此外掛程式將導致相依於它的外掛程式在下次啟動時無法啟用。", "このプラグインを無効にすると、依存するプラグインが次回起動時に有効化されなくなります。"},
+        {"System Plugins", "系统插件", "系統外掛程式", "システムプラグイン"},
+        {"Pending updates (restart to apply)", "有待应用的更新（重启后生效）", "有待套用的更新（重啟後生效）", "適用待ちの更新があります（再起動で反映）"},
+        {"System plugin: disabling it may stop built-in management features such as the plugin marketplace.", "系统插件：禁用它可能会停用插件市场等内置管理功能。", "系統外掛程式：停用它可能會停用外掛程式市集等內建管理功能。", "システムプラグイン：無効にするとプラグインマーケット等の管理機能が停止します。"}
     };
     static_assert(sizeof(strings) / sizeof(strings[0]) == static_cast<size_t>(Key::CountKeys));
     const uint32_t language = LanguageSettings::Current();

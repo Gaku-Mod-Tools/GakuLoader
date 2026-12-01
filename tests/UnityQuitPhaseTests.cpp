@@ -29,6 +29,7 @@ void DisableAllHooksForExit() {
     inHostShutdown.store(true);
     while (!allowHostShutdown.load()) Sleep(1);
 }
+void LaunchUpdaterIfArmed() {}
 }
 int main(int argc, char** argv) {
     failResolve = argc > 1 && std::strcmp(argv[1], "fail") == 0;

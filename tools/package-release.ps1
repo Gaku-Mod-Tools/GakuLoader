@@ -125,7 +125,9 @@ Assert-SafeOutputChain -Root $repoRoot -Target $outputPath
 
 $loaderSource = Join-Path $repoRoot 'deps\webview2\x64\WebView2Loader.dll'
 $nativeRelative = if ($Configuration -eq 'Release') { 'build\version.dll' } else { 'build\debug\version.dll' }
+$updaterRelative = if ($Configuration -eq 'Release') { 'build\GakuUpdater.exe' } else { 'build\debug\GakuUpdater.exe' }
 $nativeDll = Join-Path $repoRoot $nativeRelative
+$updaterExe = Join-Path $repoRoot $updaterRelative
 $nativeBuildScript = Join-Path $repoRoot 'build.ps1'
 
 Assert-RequiredFile -Path $loaderSource -Label 'vendored WebView2Loader.dll'
@@ -159,6 +161,7 @@ if ($BuildNative) {
 }
 
 Assert-RequiredFile -Path $nativeDll -Label "$Configuration version.dll"
+Assert-RequiredFile -Path $updaterExe -Label "$Configuration GakuUpdater.exe"
 Assert-X64Dll -Path $nativeDll
 Assert-X64Dll -Path $loaderSource
 
@@ -172,6 +175,15 @@ $global:LASTEXITCODE = 0
 & (Join-Path $repoRoot 'tools\test-package.ps1') -Dll $nativeDll
 if ($LASTEXITCODE -ne 0) {
     throw "Native package contract check failed with exit code $LASTEXITCODE"
+}
+
+$global:LASTEXITCODE = 0
+$updaterDeps = & $dumpbin /dependents $updaterExe | Out-String
+if ($LASTEXITCODE -ne 0) {
+    throw 'Cannot read GakuUpdater.exe dependencies.'
+}
+if ($updaterDeps -match '(?i)\b(?:vcruntime|msvcp|ucrtbase|ucrtbased)[^\s]*\.dll') {
+    throw "GakuUpdater.exe dynamic CRT dependency violates /MT contract: $($Matches[0])"
 }
 
 $global:LASTEXITCODE = 0
@@ -199,6 +211,7 @@ New-Item -ItemType Directory -Path $outputPath | Out-Null
 
 Copy-PayloadFile -Source $nativeDll -Destination (Join-Path $outputPath 'version.dll')
 Copy-PayloadFile -Source $loaderSource -Destination (Join-Path $outputPath 'WebView2Loader.dll')
+Copy-PayloadFile -Source $updaterExe -Destination (Join-Path $outputPath 'GakuLoader\tools\GakuUpdater.exe')
 foreach ($relative in $legalPayload.Keys) {
     $destination = Join-Path $outputPath $relative.Replace('/', '\')
     Copy-PayloadFile -Source $legalPayload[$relative] -Destination $destination
@@ -262,6 +275,7 @@ $manifest = [ordered]@{
     }
     inputs = [ordered]@{
         native_dll = [ordered]@{ path = Get-RepoRelativePath -Path $nativeDll; sha256 = (Get-FileHash -LiteralPath $nativeDll -Algorithm SHA256).Hash.ToLowerInvariant() }
+        updater_exe = [ordered]@{ path = Get-RepoRelativePath -Path $updaterExe; sha256 = (Get-FileHash -LiteralPath $updaterExe -Algorithm SHA256).Hash.ToLowerInvariant() }
         webview2_loader = [ordered]@{ path = Get-RepoRelativePath -Path $loaderSource; sha256 = (Get-FileHash -LiteralPath $loaderSource -Algorithm SHA256).Hash.ToLowerInvariant() }
     }
     runtime = [ordered]@{
