@@ -1,6 +1,6 @@
 # Contributing to GakuLoader
 
-This document defines the branch promotion workflow, ABI stability rules, and local verification expectations for `GakuLoader`. See [AGENTS.md](AGENTS.md) for source-snapshot operational boundaries.
+This document defines the branch promotion workflow, ABI stability rules, and local verification expectations for `GakuLoader`. See [AGENTS.md](AGENTS.md) for agent and repository operational boundaries.
 
 ## Branch & Release Model (5-Tier Promotion Flow)
 

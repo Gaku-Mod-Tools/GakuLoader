@@ -1,6 +1,6 @@
 // Typed mirror of the native Manager bridge (src/ManagerBackend.cpp). The native
 // backend is authoritative; these types describe the fixed allow-list of
-// commands/queries and the change events it pushes. See docs/native-bridge-api.md.
+// commands/queries and the change events it pushes (see src/ManagerBackend.cpp and src/ManagerBridge.cpp).
 
 export interface PluginDependency {
   kind: number
