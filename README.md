@@ -4,7 +4,7 @@
 
 [数据目录与迁移](docs/ROOT_LAYOUT.md)
 
-完整文档：[Wiki 首页](wiki/Home.md) · [快速上手](docs/QUICKSTART.md) · [全部章节导航](wiki/_Sidebar.md)
+完整文档：[Wiki 首页](wiki/Home.md) · [快速上手](docs/QUICKSTART.md) · [全部章节导航](wiki/_Sidebar.md) · [贡献与分支流程](CONTRIBUTING.md)
 
 ## 这是什么
 
@@ -29,6 +29,7 @@ GakuLoader 是《学园偶像大师》（PC DMM 版）的原生 DLL 插件加载
 └── GakuLoader/
     ├── Configs/gakuloader.ini     # 宿主配置（可选）
     ├── Logs/gakuloader.log        # 宿主日志
+    ├── WebView2/Shared/           # WebView2 共享浏览器用户数据（运行时创建）
     └── plugins/                   # 插件目录
         ├── GakuMotion.dll         # 动作播放插件
         ├── GakuMotion.UI/         # 插件自带离线 Web UI（由 GakuMotion 仓库提供）
@@ -61,6 +62,20 @@ language=zh-Hans
 [host]
 ; 设为 true 会在游戏启动时打开独立的控制台窗口，实时输出合并日志
 console=false
+; 插件内容区 UI 模式：webview2（默认，启用 WebView2 插件面板）| imgui（禁用插件 Web 面板）
+ui=webview2
+
+[webview]
+; 默认（省略或 auto）对齐游戏/系统 GPU 适配器；设为 default 使用 WebView2 默认适配器
+gpu=auto
+
+[log]
+; 日志门槛级别：debug | info（默认）| warn | error
+level=info
+
+[startup]
+; 启动边界等待插件完成初始化的最大毫秒数；默认 infinite
+boundary_wait_ms=infinite
 
 [diagnostics]
 ; 设为 true 会在遇到异常崩溃时生成 crash.log
@@ -78,7 +93,7 @@ trace=false
 | **F1** | 打开或收起 GakuLoader 管理控制台窗口 |
 | **关闭按钮** | 点击窗口右上角“×”会最小化到系统右下角托盘，右键托盘图标可重新呼出 |
 | **Manager → Hotkeys** | 在面板的 Hotkeys 页签中可直接可视化查看和修改各插件的快捷键映射，即时生效 |
-| **Manager → Plugins** | 查看当前所有已加载插件的名称、版本号、作者及激活状态 |
+| **Manager → Plugin List** | 查看当前所有已加载插件的名称、版本号、作者及激活状态（Manager 共含 `Plugin List`、`Appearance`、`Hotkeys`、`Settings` 四个页签） |
 
 ### 支持的插件类型
 - **GakuMotion**：角色 MMD 动作驱动、表情、音频与运镜回放。

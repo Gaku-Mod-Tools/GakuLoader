@@ -1,6 +1,6 @@
 # 插件 API 与服务
 
-本页说明 GakuLoader 插件的生命周期回调函数、执行线程模型、可选元数据与依赖契约（`GakuPluginMetadata.h`），以及宿主提供的全部 15 项官方内置与扩展服务。
+本页说明 GakuLoader 插件的生命周期回调函数、执行线程模型、可选元数据与依赖契约（`GakuPluginMetadata.h`），以及宿主提供的全部 23 项官方内置与扩展服务。
 
 ---
 
@@ -19,7 +19,7 @@
 
 ---
 
-## 宿主服务全集（15 项官方与扩展服务）
+## 宿主服务全集（23 项官方与扩展服务）
 
 插件在 `activate` 或后续回调中，通过 `host->queryService` 查询宿主提供的功能接口：
 
@@ -28,25 +28,33 @@ GakuLogService log{};
 host->queryService(host->hostContext, GAKU_SERVICE_LOG, GAKU_SERVICE_VERSION, sizeof(log), &log);
 ```
 
-宿主当前提供 15 项标准服务，涵盖核心运行时、界面交互与扩展能力：
+宿主当前提供 23 项标准与扩展服务，涵盖核心运行时、界面交互、渲染观测与相机仲裁能力：
 
 | 服务标识符 | 所在头文件 | 接口结构体 | 核心功能与用途 |
 |---|---|---|---|
 | `gakuloader.log` | `GakuPlugin.h` | `GakuLogService` | 统一日志写入，输出至 `GakuLoader/Logs/gakuloader.log` |
 | `gakuloader.runtime` | `GakuPlugin.h` | `GakuRuntimeService` | 获取游戏根目录、本地数据目录路径及 `GameAssembly.dll` 模块句柄 |
+| `gakuloader.language` | `GakuLanguage.h` | `GakuLanguageServiceV1` | 查询当前加载器桌面 UI 语言偏好（英文/简中/繁中/日文） |
+| `gakuloader.lifecycle` | `GakuLifecycle.h` | `GakuLifecycleServiceV1` | 按 owner 无锁轮询宿主退出请求或插件退役状态（`isStopping`） |
+| `gakuloader.paths` | `GakuPaths.h` | `GakuPathsV1` | 规范化插件分类数据存储路径（UserData、Configs、Cache 等） |
 | `gakuloader.main-thread` | `GakuPlugin.h` | `GakuMainThreadService` | 向 Unity 主线程投递异步排队任务，检测当前是否为主线程 |
 | `gakuloader.hooks` | `GakuPlugin.h` | `GakuHookService` | MinHook 独占租约申请、释放与单次挂起批量安装（1-256 个） |
+| `gakuloader.process-lifetime-hooks` | `GakuProcessLifetimeHooks.h` | `GakuProcessLifetimeHooksV1` | 将 Hook 独占租约升级为进程生命周期常驻（插件退役时不卸载） |
 | `gakuloader.desktop-ui` | `GakuPlugin.h` | `GakuDesktopUiService` | 在 `onDesktopUi` 中通过 ABI 指纹绑定宿主 ImGui 上下文与内存分配器 |
 | `gakuloader.appearance` | `GakuPlugin.h` | `GakuAppearanceService` | 查询宿主当前的桌面 UI 主题与缩放快照 |
 | `gakuloader.desktop-window` | `GakuPlugin.h` | `GakuDesktopWindowService` | 获取宿主桌面 Win32 窗口 HWND 句柄，异步请求切换到本插件面板 |
 | `gakuloader.file-dialog` | `GakuPlugin.h` | `GakuFileDialogService` | 非模态异步文件打开对话框（发起、轮询与释放） |
+| `gakuloader.file-drop` | `GakuFileDrop.h` | `GakuFileDropService` | 在 ImGui 面板中声明文件拖放区域并轮询接收拖入文件路径 |
+| `gakuloader.file-drag` | `GakuFileDrop.h` | `GakuFileDragService` | 非消费只读查询系统文件悬停拖动状态、命中标志与客户端坐标 |
 | `gakuloader.hotkeys` | `GakuPlugin.h` | `GakuHotkeyService` | 注册与解绑物理热键，边沿触发与防误触 |
 | `gakuloader.actor-entry` | `GakuPlugin.h` | `GakuActorEntryService` | 共享介入角色 `LateUpdate` 的 BEFORE 与 AFTER 执行阶段 |
-| `gakuloader.paths` | `GakuPaths.h` | `GakuPathsV1` | 规范化插件分类数据存储路径（UserData、Configs、Cache 等） |
-| `gakuloader.language` | `GakuLanguage.h` | `GakuLanguageServiceV1` | 查询当前加载器桌面 UI 语言偏好（英文/简中/繁中/日文） |
-| `gakuloader.file-drop` | `GakuFileDrop.h` | `GakuFileDropService` | 在 ImGui 面板中声明文件拖放区域并轮询接收拖入文件路径 |
-| `gakuloader.process-lifetime-hooks` | `GakuProcessLifetimeHooks.h` | `GakuProcessLifetimeHooksV1` | 将 Hook 独占租约升级为进程生命周期常驻（插件退役时不卸载） |
+| `gakuloader.render-frame` | `GakuPlugin.h` | `GakuRenderFrameService` | 注册 `DoRenderLoop_Internal` 前后观测回调（`onBeforeRender` / `onAfterRender`） |
+| `gakuloader.render-frame-status` | `GakuPlugin.h` | `GakuRenderFrameStatusService` | 查询渲染帧边界 Hook 当前状态（Pending / Active / Unavailable） |
 | `gakuloader.plugins` | `GakuPluginMetadata.h` | `GakuPluginsServiceV1` | 只读查询宿主版本/ABI 以及所有已发现插件的加载状态与摘要 |
+| `gakuloader.shared-hooks` | `GakuSharedHooks.h` | `GakuSharedHooksV1` | **Experimental**：共享 DXGI SwapChain Hook 链、诊断日志观测器与输入抑制探针 |
+| `gakuloader.camera` | `GakuCamera.h` | `GakuCameraServiceV1` | **Developer Preview**：Unity 主线程低层相机读取与带 Authority Lease 校验的写入 |
+| `gakuloader.camera-authority` | `GakuCameraAuthority.h` | `GakuCameraAuthorityServiceV1` | **Developer Preview**：相机控制权租约（Lease）、Handoff 移交与状态仲裁协调器 |
+| `gakuloader.render-coordination` | `GakuRenderCoordination.h` | `GakuRenderCoordinationServiceV1` | **Experimental**：相机角色标记、共享 SRP/Cinemachine 渲染事件观测与 `getEffectiveBaseView` |
 
 ---
 

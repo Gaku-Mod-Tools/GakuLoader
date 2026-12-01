@@ -23,7 +23,7 @@
 └── GakuLoader/                    Mod 与插件工作目录
     ├── Configs/gakuloader.ini     # 宿主配置（可选）
     ├── Logs/gakuloader.log        # 宿主日志
-    ├── WebView2/                  # 运行时创建的浏览器用户数据目录
+    ├── WebView2/Shared/           # 运行时创建的浏览器共享用户数据目录
     └── plugins/                   插件存放目录
         ├── GakuMotion.dll         示例插件：动作播放
         ├── GakuMotion.UI/         插件自带的 Web UI 资产（由插件仓库打包提供）

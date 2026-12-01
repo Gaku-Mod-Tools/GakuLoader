@@ -2,7 +2,7 @@
 
 # GakuLoader
 
-Documentation: [Wiki home](wiki/Home.md) · [Quickstart](docs/QUICKSTART.md) · [All chapters](wiki/_Sidebar.md).
+Documentation: [Wiki home](wiki/Home.md) · [Quickstart](docs/QUICKSTART.md) · [All chapters](wiki/_Sidebar.md) · [Contributing](CONTRIBUTING.md).
 
 A lightweight native DLL loader for *Gakuen Idolmaster* (学園アイドルマスター, DMM PC version, Unity 6000.0.x IL2CPP x64). It injects into the game process by acting as a proxy `version.dll` in the game root directory, providing plugin loading, hotkey dispatching, Unity main-thread task scheduling, exclusive detour hook leases, and a standalone F1 debug window.
 
@@ -24,6 +24,7 @@ The host stays minimal to arbitrate shared resources across plugins; mod-specifi
 └── GakuLoader/
     ├── Configs/gakuloader.ini     # Optional host settings
     ├── Logs/gakuloader.log        # Host log
+    ├── WebView2/Shared/           # Shared WebView2 browser user data (created at runtime)
     └── plugins/                   Plugin directory
         ├── GakuMotion.dll
         ├── GakuMotion.UI/         # Plugin-owned offline Web UI (from GakuMotion)
@@ -47,16 +48,38 @@ gakumotion.show-gui=Ctrl+Shift+M
 ; Leave empty to unbind
 someplugin.action=
 
+[appearance]
+; UI theme: Dark | Sapphire | PaperAndInk | AppleLight | AppleDark (default: Dark)
+theme=Dark
+; UI scale percentage: integer from 50 to 300 (default: 100)
+scale=100
+; UI language: en | zh-Hans | zh-Hant | ja (defaults to matching the system language)
+language=en
+
 [host]
 ; Set to true to allocate a separate console window showing real-time combined logs
 console=false
+; Plugin content UI mode: webview2 (default) | imgui (disables WebView2 plugin panels)
+ui=webview2
+
+[webview]
+; Align WebView2 GPU adapter with the game/system adapter (default/auto), or set to default
+gpu=auto
+
+[log]
+; Minimum log level: debug | info (default) | warn | error
+level=info
+
+[startup]
+; Startup boundary wait timeout in ms before continuing; default: infinite
+boundary_wait_ms=infinite
 
 [diagnostics]
 ; Set to true to record crash stack traces to crash.log
 trace=false
 ```
 
-Use **Manager → Hotkeys** to rebind keys. Its saved entries distinguish dots and case in IDs and take precedence over the legacy format; Reset follows the plugin's current default. Legacy entries are preserved; ambiguous matches are ignored and logged. See [Hotkeys](wiki/Hotkeys.md).
+Use **Manager → Hotkeys** (alongside the **Plugin List**, **Appearance**, and **Settings** tabs) to rebind keys. Its saved entries distinguish dots and case in IDs and take precedence over the legacy format; Reset follows the plugin's current default. Legacy entries are preserved; ambiguous matches are ignored and logged. See [Hotkeys](wiki/Hotkeys.md).
 
 Logs are written to `GakuLoader/Logs/gakuloader.log`. Restart after manually editing configuration or updating plugins. Manager settings marked as immediate apply directly; plugins do not support hot-reloading.
 
@@ -64,6 +87,7 @@ Logs are written to `GakuLoader/Logs/gakuloader.log`. Restart after manually edi
 
 - **GakuMotion**: Supported (motion, camera, and bone animation driver).
 - **GakuLocalify**: Supported (text localization and UI replacement).
+- **GakuVRify**: Supported (OpenXR VR immersive experience support).
 - **Custom plugins**: Any x64 DLL exporting `GakuPlugin_Query` adhering to `include/GakuPlugin.h`.
 
 Legacy DLLs built against retired interfaces (`GmlPlugin_Query` / `GakumasModPlugin.h`) will not be loaded. Please rebuild them with the current header file.

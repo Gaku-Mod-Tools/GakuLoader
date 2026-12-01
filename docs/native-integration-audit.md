@@ -1,5 +1,7 @@
 # Native integration audit — WebView2 + React manager UI
 
+> **Historical snapshot (superseded for production Manager)**: This document is a pre-migration, read-only audit snapshot from 2026-11-15 (`feat/webview2-manager-ui`). Following the repository boundary correction, the production GakuLoader Manager remains native ImGui (`src/DesktopUi.cpp`), WebView2 is used solely inside `##PluginContent` for plugins implementing `<pluginId>.web-panel/v1` ([include/GakuWebPanel.h](../include/GakuWebPanel.h)), and `frontend/` holds only the isolated Manager prototype (`src/prototype/LoaderPrototypeApp.tsx`). See [webview2-build.md](webview2-build.md) and [webview2-migration-notes.md](webview2-migration-notes.md).
+
 Scope: read-only audit of the GakuLoader host in this worktree
 (`git-work/GakuLoader/worktrees/webview2-ui`, branch `feat/webview2-manager-ui`,
 commit `0d18501f3eb2b157176c07de47f6857bb97e32e8`) for the ImGui → WebView2/React

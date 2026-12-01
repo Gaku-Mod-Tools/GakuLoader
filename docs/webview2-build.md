@@ -104,7 +104,7 @@ under `GakuLoader/plugins/`:
 `-- GakuLoader/
     |-- Configs/gakuloader.ini
     |-- Logs/gakuloader.log
-    |-- WebView2/              browser user data, created at runtime
+    |-- WebView2/Shared/       shared browser user data, created at runtime
     `-- plugins/               plugin DLLs and plugin-owned UI folders (e.g. GakuMotion.dll + GakuMotion.UI/)
 ```
 
@@ -121,7 +121,7 @@ Runtime, app-local `WebView2Loader.dll`, or the plugin-supplied entry document i
 logs a warning and falls back to the plugin's ImGui panel inside the Manager content area. It never falls
 back to the game window. Changing the host UI mode requires a host restart; it is not a hot switch.
 
-Browser user data stays under `GakuLoader/WebView2`. DevTools are off unless `GAKULOADER_WEBVIEW_DEVTOOLS=1`
+Browser user data stays under `GakuLoader/WebView2/Shared/`. By default (`[webview] gpu` omitted or non-`default`), the host aligns WebView2's GPU adapter with the game/system adapter (`--use-angle=d3d11 --use-adapter-luid=...`); set `[webview] gpu=default` to skip host adapter alignment. DevTools are off unless `GAKULOADER_WEBVIEW_DEVTOOLS=1`
 is set for the host process.
 
 ## Isolated Manager prototype frontend

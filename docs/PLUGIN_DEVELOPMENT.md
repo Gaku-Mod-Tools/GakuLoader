@@ -170,19 +170,27 @@ const auto status = host->queryService(host->hostContext, GAKU_SERVICE_LOG,
 |---|---|
 | `gakuloader.log` | UTF-8 纯文本写入 Loader 私有日志；不是 printf 格式串，也不走 Unity 日志 |
 | `gakuloader.runtime` | 游戏根/本地/插件目录（绝对宽字符路径，进程生命周期有效）与 `getGameAssembly()`；后者在 GameAssembly 加载前为 NULL |
-| `gakuloader.plugins` | 可选 v1，独立 `GakuPluginMetadata.h`；只读查询宿主版本/ABI 以及所有已发现插件的状态快照（`GakuPluginsServiceV1`） |
-| `gakuloader.paths` | 可选 v1，独立 `GakuPaths.h`；按 owner 查询绝对 UTF-16 分类根、按需创建，见[数据路径](PLUGIN_PATHS.md)。不自动迁移旧数据 |
+| `gakuloader.language` | 可选 v1，独立 `GakuLanguage.h`；轮询宿主界面语言偏好（`0` en、`1` zh-Hans、`2` zh-Hant、`3` ja） |
 | `gakuloader.lifecycle` | 可选 v1，独立 `GakuLifecycle.h`；按 owner 查询 `GakuLifecycleServiceV1`。`isStopping(context)` 可在任意插件线程查询宿主退出请求或 owner 退休，不获取回调门闩；适合让耗时的 `onRuntimeReady` 等待主动取消。旧宿主缺少服务时插件自行选择回退策略 |
+| `gakuloader.paths` | 可选 v1，独立 `GakuPaths.h`；按 owner 查询绝对 UTF-16 分类根、按需创建，见[数据路径](PLUGIN_PATHS.md)。不自动迁移旧数据 |
 | `gakuloader.main-thread` | 有界 FIFO（1024）；`enqueue` 永不同步执行，shutdown 丢弃未执行任务；`isMainThread` 供线程判断 |
 | `gakuloader.hooks` | 独占 detour 租约；冲突返回 `GAKU_E_CONFLICT`。`acquireBatch` 一次发布 1..256 个 original。不要调用 `MH_ALL_HOOKS` / `MH_Uninitialize` |
 | `gakuloader.process-lifetime-hooks` | 可选 v1 扩展，声明在 `include/GakuProcessLifetimeHooks.h`；原子保留本 owner 已启用的指定 Hook，退役及退出收尾后继续生效 |
 | `gakuloader.desktop-ui` | 在 `onDesktopUi` 内校验 ImGui 指纹并绑定 context/allocator |
+| `gakuloader.appearance` | 查询宿主当前主题与 UI Scale 快照（`GakuAppearanceService`） |
 | `gakuloader.desktop-window` | 宿主窗口 HWND、异步 `requestShow()`、`presentationKind`；不可销毁或 subclass |
 | `gakuloader.file-dialog` | `beginOpen` 立即复制参数返回 ticket；UI 帧里 `poll`；`release` 释放。每 owner 一个未释放 ticket |
 | `gakuloader.file-drop` | 可选 v1，独立 `GakuFileDrop.h`；选中面板在 `onDesktopUi` 每帧注册可见矩形并读取一批 UTF-8 文件路径。旧 v1 表布局保持不变 |
 | `gakuloader.file-drag` | 可选 v1，同一头文件；只读的悬停状态（是否拖动、是否命中已注册目标、光标本帧客户端坐标、被拖文件列表）。独立表，`GakuFileDropService` 布局与大小不变 |
 | `gakuloader.hotkeys` | 物理键边沿分发，只在主线程回调；同一组合被两个 owner 认领时两者一起失效并报冲突；F1 归 Loader |
 | `gakuloader.actor-entry` | 共享 actor 更新入口的 before/after 参与者，见下节 |
+| `gakuloader.render-frame` | 在 `RenderPipelineManager::DoRenderLoop_Internal`（或回退渲染边界）前后注册 `onBeforeRender` / `onAfterRender` 观测回调（`GakuRenderFrameService`） |
+| `gakuloader.render-frame-status` | 查询渲染帧边界 Hook 当前状态：`GAKU_RENDER_FRAME_HOOK_PENDING` / `ACTIVE` / `UNAVAILABLE` |
+| `gakuloader.plugins` | 可选 v1，独立 `GakuPluginMetadata.h`；只读查询宿主版本/ABI 以及所有已发现插件的状态快照（`GakuPluginsServiceV1`） |
+| `gakuloader.shared-hooks` | Experimental v1（`GakuSharedHooks.h`）；共享 DXGI SwapChain Hook 链（`Present` / `Present1` / `ResizeBuffers`）、诊断日志观测与输入捕获探针 |
+| `gakuloader.camera` | Developer Preview v1（`GakuCamera.h`）；Unity 主线程低层相机读写（`writeState` 受 Authority Lease 校验） |
+| `gakuloader.camera-authority` | Developer Preview v1（`GakuCameraAuthority.h`）；跨插件相机控制权租约（Lease）、Handoff 移交与 DesiredState 仲裁 |
+| `gakuloader.render-coordination` | Experimental v1（`GakuRenderCoordination.h`）；相机角色注册、共享 SRP/Cinemachine 事件多播与 `getEffectiveBaseView` |
 
 文件拖入扩展的 `setTarget` 使用当前单视口 ImGui 的客户端像素坐标。目标每个已完成 UI 帧失效，应与实际可见裁剪区域相交；弹窗或业务忙碌时传 `NULL` 关闭目标。`poll(0, NULL)` 查询字节数，随后用足够的缓冲一次读取 `fileCount` 条以 NUL 结尾的 UTF-8 路径并消费；短缓冲不消费。批次上限为 256 个文件 / 1 MiB。服务只传递路径，文件类型判断、表单与导入确认由插件负责。
 

@@ -10,3 +10,4 @@ This independent source repository defaults to local source validation only.
 - A source change, local commit, remote modification, publication or deployment requires the current task's authorization; this file grants none of those actions automatically.
 - Preserve existing work and history. Do not reset, overwrite, delete or rewrite unrelated files or commits.
 - Report actual commands, results and skipped checks. Source hashes and local build records do not certify game behavior or legal ownership.
+- Follow the 5-tier branch & release promotion model (`feature/*` -> `dev` -> `main` -> `vX.Y.Z` tag -> GitHub Release) documented in [CONTRIBUTING.md](CONTRIBUTING.md).

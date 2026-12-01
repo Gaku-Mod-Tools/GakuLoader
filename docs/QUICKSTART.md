@@ -14,7 +14,7 @@ GakuLoader 是《Gakumas》的原生插件宿主：游戏根目录的 `version.d
 └── GakuLoader\
     ├── Configs/gakuloader.ini     # 宿主配置（可选）
     ├── Logs/gakuloader.log        # 宿主日志
-    ├── WebView2\                  # 浏览器用户数据，运行时创建
+    ├── WebView2\Shared\           # 浏览器共享用户数据，运行时创建
     └── plugins\
         ├── GakuMotion.dll
         ├── GakuMotion.UI\         # GakuMotion 仓库随插件打包的离线 React 资产
@@ -42,6 +42,18 @@ console=false
 ; Manager 始终 ImGui。webview2 仅用于支持 web panel 的插件内容区；imgui 禁用插件 web panel。
 ; 缺少 Runtime/loader/UI 资产时警告，并在 Manager 内容区回退 ImGui。
 ui=webview2
+
+[webview]
+; 默认（省略或 auto）对齐游戏/系统 GPU 适配器；设为 default 使用 WebView2 默认适配器
+gpu=auto
+
+[log]
+; debug | info（默认）| warn | error
+level=info
+
+[startup]
+; 启动边界等待插件就绪的超时毫秒数；默认 infinite
+boundary_wait_ms=infinite
 
 [appearance]
 theme=Dark

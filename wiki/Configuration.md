@@ -39,6 +39,23 @@ example.action=
 [host]
 ; 设为 true 会在启动时调用 AllocConsole 打开控制台黑窗口，实时打印运行日志（默认 false）
 console=false
+; 插件内容区 UI 模式：webview2（默认，启用 WebView2 插件面板）| imgui（禁用插件 WebView2 面板）
+; 注意：GakuLoader Manager 本身始终使用 ImGui
+ui=webview2
+
+[webview]
+; WebView2 GPU 适配器对齐模式：默认（留空或 auto）对齐游戏/系统主独立 GPU 适配器；
+; 设为 default 时交由 WebView2/Edge 使用系统默认适配器
+gpu=auto
+
+[log]
+; 宿主与日志门槛级别：debug | info（默认）| warn（或 warning）| error
+level=info
+
+[startup]
+; Unity 启动边界最长等待毫秒数：默认 infinite（等待所有插件完成 activate 与 onRuntimeReady，或收到退出请求）
+; 可设为十进制非负整数毫秒值（例如 5000），非法值或超出 DWORD 上限均回落为 infinite
+boundary_wait_ms=infinite
 
 [diagnostics]
 ; 设为 true 会开启崩溃追踪，并在发生崩溃时生成 GakuLoader/Logs/crash.log（默认 false）
@@ -105,10 +122,14 @@ trace=false
 - **保留按键**：**F1 键被加载器保留用于呼出/隐藏控制面板，插件不能注册 F1**。
 - **冲突处理**：两个插件注册相同按键时，双方均不会触发，并在界面中标记为 `conflict`。在 F1 界面重新改键即可恢复。
 
-### `[host]` 与 `[diagnostics]` 段
+### `[host]`、`[webview]`、`[log]`、`[startup]` 与 `[diagnostics]` 段
 
-- `[host] console`：设为 `true` 时，会在游戏启动时通过 `AllocConsole()` 弹出一个名为 `GakuLoader` 的黑窗口，实时输出加载器与各插件的合并日志，便于即时调试。
-- `[diagnostics] trace`：设为 `true` 时开启追踪记录。若运行中发生崩溃，会在 `GakuLoader/Logs/crash.log` 记录异常发生时的线程堆栈与寄存器上下文。
+- `[host] console`：设为 `true` 时，会在游戏启动时通过 `AllocConsole()` 弹出一个名为 `GakuLoader` 的黑窗口，实时输出加载器与各插件的合并日志，便于即时调试（默认 `false`）。
+- `[host] ui`：控制支持 `<pluginId>.web-panel/v1` 的插件内容区呈现方式（不区分大小写，需重启游戏生效）。默认为 `webview2`（任意非 `imgui` 值均启用 WebView2 面板，浏览器用户数据位于 `GakuLoader/WebView2/Shared/`）；设为 `imgui` 时禁用插件 WebView2 面板并回退 ImGui。Manager 主体始终保持原生 ImGui。
+- `[webview] gpu`：控制 WebView2 环境的 GPU 适配器对齐策略（不区分大小写）。默认为对齐游戏/系统 GPU 适配器（向 WebView2 传递 `--use-angle=d3d11 --use-adapter-luid=...`）；显式设为 `default` 时关闭宿主的适配器对齐，由 WebView2 自行选择适配器。
+- `[log] level`：设置写入 `GakuLoader/Logs/gakuloader.log` 与控制台的最低日志级别，可选 `debug`、`info`（默认）、`warn`（或 `warning`）、`error`（不区分大小写，自动忽略首尾空白；无法识别时回落为 `info`）。
+- `[startup] boundary_wait_ms`：设置启动边界阻塞等待所有插件完成 `activate` 与 `onRuntimeReady` 的最大毫秒数，默认为 `infinite`（无限等待直至完成或收到退出请求）。可填写非负十进制整数（毫秒）；`infinite`（不区分大小写）、空值、无法解析的字符串或大于等于 `DWORD` 最大值的值均视为 `infinite`。
+- `[diagnostics] trace`：设为 `true` 时开启追踪记录。若运行中发生崩溃，会在 `GakuLoader/Logs/crash.log` 记录异常发生时的线程堆栈与寄存器上下文（默认 `false`）。
 
 ---
 

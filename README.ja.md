@@ -2,7 +2,7 @@
 
 # GakuLoader
 
-ドキュメント：[Wiki ホーム](wiki/Home.md) · [クイックスタート](docs/QUICKSTART.md) · [全章ナビゲーション](wiki/_Sidebar.md)。
+ドキュメント：[Wiki ホーム](wiki/Home.md) · [クイックスタート](docs/QUICKSTART.md) · [全章ナビゲーション](wiki/_Sidebar.md) · [コントリビューションガイド](CONTRIBUTING.md)。
 
 『学園アイドルマスター』（学マス / Gakumas）PC DMM版（Unity 6000.0.x IL2CPP x64）向けの軽量ネイティブDLLローダーです。ゲームルートディレクトリの `version.dll` をプロキシ（偽装）してプロセスに介入し、プラグインのロード、ホットキーのディスパッチ、Unityメインスレッドタスクのスケジューリング、排他Detour Hookリース、および独立したF1デバッグウィンドウを提供します。
 
@@ -24,6 +24,7 @@
 └── GakuLoader/
     ├── Configs/gakuloader.ini     # ホスト設定（任意）
     ├── Logs/gakuloader.log        # ホストログ
+    ├── WebView2/Shared/           # WebView2 共有ブラウザユーザーデータ（実行時に作成）
     └── plugins/                   プラグインフォルダ
         ├── GakuMotion.dll
         ├── GakuMotion.UI/         # プラグイン付属のオフラインWeb UI（GakuMotion提供）
@@ -47,16 +48,38 @@ gakumotion.show-gui=Ctrl+Shift+M
 ; 空欄にすると割り当てを解除します
 someplugin.action=
 
+[appearance]
+; UI テーマ：Dark | Sapphire | PaperAndInk | AppleLight | AppleDark（既定：Dark）
+theme=Dark
+; UI スケール（％）：50〜300 の整数（既定：100）
+scale=100
+; UI 言語：en | zh-Hans | zh-Hant | ja（既定はシステム言語に自動一致）
+language=ja
+
 [host]
 ; true に設定すると、起動時に独立したコンソール黒ウィンドウを表示しログを出力します
 console=false
+; プラグイン領域の UI モード：webview2（既定）| imgui（WebView2 プラグインパネルを無効化）
+ui=webview2
+
+[webview]
+; WebView2 の GPU アダプターをゲーム/システムに合わせる（省略/auto）か、default で既定に委ねます
+gpu=auto
+
+[log]
+; ログ出力レベル：debug | info（既定）| warn | error
+level=info
+
+[startup]
+; 起動境界でのプラグイン初期化待機上限（ミリ秒）。既定：infinite
+boundary_wait_ms=infinite
 
 [diagnostics]
 ; true に設定すると、クラッシュ時に crash.log を記録します
 trace=false
 ```
 
-キーの変更には **Manager → Hotkeys** を使用してください。保存される項目は ID 内のドットと大文字小文字を区別し、旧形式より優先されます。「デフォルトに戻す」はプラグインが現在指定する既定値に従います。旧項目は保持され、複数の操作に一致する場合は無視されてログに記録されます。詳しくは [Hotkeys](wiki/Hotkeys.md) を参照してください。
+キーの変更には **Manager → Hotkeys**（その他のタブは **Plugin List**、**Appearance**、**Settings**）を使用してください。保存される項目は ID 内のドットと大文字小文字を区別し、旧形式より優先されます。「デフォルトに戻す」はプラグインが現在指定する既定値に従います。旧項目は保持され、複数の操作に一致する場合は無視されてログに記録されます。詳しくは [Hotkeys](wiki/Hotkeys.md) を参照してください。
 
 ログはデフォルトで `GakuLoader/Logs/gakuloader.log` に出力されます。設定ファイルの手動編集やプラグインの追加・削除後はゲームを再起動してください。Manager で即時反映と明示された設定はその場で適用されます。プラグインのホットリロードには非対応です。
 
@@ -64,6 +87,7 @@ trace=false
 
 - **GakuMotion**：対応済み（モーション・カメラアニメーション駆動）
 - **GakuLocalify**：対応済み（日本語/多言語ローカライズ・テキスト置換）
+- **GakuVRify**：対応済み（OpenXR VR イマーシブ体験サポート）
 - **自作プラグイン**：現在の `include/GakuPlugin.h` に準拠し、`GakuPlugin_Query` をエクスポートする任意のx64 DLL。
 
 旧インターフェース（`GmlPlugin_Query` / `GakumasModPlugin.h`）でビルドされた古いDLLは読み込めません。新しいヘッダーファイルを使用して再ビルドしてください。

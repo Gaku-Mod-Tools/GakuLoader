@@ -15,7 +15,7 @@ GakuLoader 是为《学园偶像大师》PC 版（Unity 6000.0.x IL2CPP x64）�
 
 ### 插件开发
 - [编写插件](Writing-a-Plugin.md)：从零编写 C-ABI v1 插件、导出契约与离线验证。
-- [插件 API 与服务](Plugin-API.md)：生命周期回调时机、线程模型与 14 项内置及扩展核心服务。
+- [插件 API 与服务](Plugin-API.md)：生命周期回调时机、线程模型与 23 项内置及扩展核心服务。
 - [Hook 机制与 Actor Entry](Hooks.md)：MinHook 独占租约机制、批量申请与角色更新入口共享。
 - [桌面界面与 UI 规范](UI.md)：独立 Win32/D3D11 伴随窗口、F1 交互、ImGui 面板绘制规范与文件拖放集成。
 - [快捷键系统](Hotkeys.md)：12ms 物理按键轮询、边沿触发、前台焦点保护与冲突仲裁。
