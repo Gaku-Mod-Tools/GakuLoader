@@ -22,5 +22,15 @@
     <Project Path="tests/HostDialogConcurrency.vcxproj" Id="6f1a2b30-4c5d-4e6f-8a90-1b2c3d4e5f17" />
     <Project Path="tests/PathsTests.vcxproj" Id="67322124-8aa8-48ae-98ef-3bdf20f425d3" />
     <Project Path="tests/PathsFixture.vcxproj" Id="36c67af8-7339-4c3d-bd12-9c3c28704461" />
+    <Project Path="tests/DesktopAppearanceTests.vcxproj" Id="6f1a2b30-4c5d-4e6f-8a90-1b2c3d4e5f25" />
+    <Project Path="tests/DesktopFileDropTests.vcxproj" Id="c7591cc5-07b8-4694-9858-994715edc8b4" />
+    <Project Path="tests/DesktopFontsTests.vcxproj" Id="b6cc83ec-5b62-46fd-b411-e9ea0a5184fc" />
+    <Project Path="tests/LanguageSettingsTests.vcxproj" Id="47613f2d-2790-431a-929c-0ccb09a1e6b0" />
+    <Project Path="tests/ManagerBridgeTests.vcxproj" Id="6d8a4f2e-9c31-4b7a-8e5d-1f2a3b4c5d6e" />
+    <Project Path="tests/ManagerUiTests.vcxproj" Id="e54eec52-d29c-4e14-80ad-79483878a2e8" />
+    <Project Path="tests/MetadataFixture.vcxproj" Id="8a4f1c2d-6e73-4b9a-9d15-2e8b4c6f1a07" />
+    <Project Path="tests/PluginMetadataTests.vcxproj" Id="9b2c4d7e-1a3f-4e8b-8c56-3d7e9a1b4f20" />
+    <Project Path="tests/WebPanelHostTests.vcxproj" Id="8b7d2c1e-4f5a-4e6b-9c8d-1a2b3c4d5e6f" />
+    <Project Path="tests/WndProcChainTests.vcxproj" Id="a71c3e52-9b4d-4e18-8c6f-2d0e5a7b9103" />
   </Folder>
 </Solution>

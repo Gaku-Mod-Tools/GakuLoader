@@ -38,7 +38,7 @@ extern "C" {
    - Stable (v1): GakuPlugin.h, GakuPluginMetadata.h, GakuPaths.h, GakuLanguage.h,
      GakuLifecycle.h, GakuFileDrop.h, GakuProcessLifetimeHooks.h
    - Developer Preview (v1): GakuCamera.h, GakuCameraAuthority.h
-   - Experimental (v1): GakuSharedHooks.h, GakuWebPanel.h
+   - Experimental (v1): GakuSharedHooks.h, GakuRenderCoordination.h, GakuWebPanel.h
    - Optional C++ Helper: GakuPaths.hpp */
 
 #ifdef __cplusplus
