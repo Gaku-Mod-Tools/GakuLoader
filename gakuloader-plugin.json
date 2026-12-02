@@ -1,0 +1,59 @@
+{
+  "schema": "gakuloader-plugin/1",
+  "id": "gakuloader.core",
+  "kind": "loader",
+  "systemPlugin": false,
+  "name": "GakuLoader",
+  "localizedNames": {
+    "zh-Hans": "GakuLoader 插件加载器",
+    "ja": "GakuLoader プラグインローダー"
+  },
+  "summary": "Native x64 DLL plugin loader, F1 management overlay, and atomic self-updater for Gakumas PC.",
+  "localizedSummaries": {
+    "en": "Native x64 DLL plugin loader, F1 management overlay, and atomic self-updater for Gakumas PC.",
+    "zh-Hans": "面向《学园偶像大师》PC 版的原生 x64 DLL 插件加载器、F1 管理面板与原子自更新宿主。",
+    "ja": "学園アイドルマスター PC 版向けのネイティブ x64 DLL プラグインローダー、F1 管理オーバーレイおよびアトミック自己更新ホスト。"
+  },
+  "authors": [
+    "Gaku-Mod-Tools"
+  ],
+  "license": "GPL-3.0-only",
+  "categories": [
+    "core",
+    "loader"
+  ],
+  "tags": [
+    "loader",
+    "host",
+    "updater"
+  ],
+  "links": {
+    "repository": "https://github.com/Gaku-Mod-Tools/GakuLoader",
+    "issues": "https://github.com/Gaku-Mod-Tools/GakuLoader/issues",
+    "homepage": "https://github.com/Gaku-Mod-Tools/GakuLoader"
+  },
+  "compatibility": {
+    "abiVersion": 1
+  },
+  "dependencies": [],
+  "conflicts": [],
+  "release": {
+    "provider": "github-releases",
+    "assetPattern": "GakuLoader-*-win-x64.zip",
+    "prereleaseAssetPattern": "GakuLoader-*-win-x64.zip",
+    "checksumAsset": "SHA256SUMS.txt",
+    "signatureAsset": "SHA256SUMS.sig"
+  },
+  "install": {
+    "layout": "game-root-allowlist",
+    "allowlist": [
+      "version.dll",
+      "WebView2Loader.dll",
+      "LICENSE",
+      "THIRD_PARTY_NOTICES.md",
+      "LICENSES/*",
+      "deps/*",
+      "GakuLoader/tools/GakuUpdater.exe"
+    ]
+  }
+}
