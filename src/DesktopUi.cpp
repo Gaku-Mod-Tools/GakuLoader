@@ -940,46 +940,6 @@ void DrawLinkRow(const char* inspectSuffix, Key labelKey, const std::string& url
     if (ImGui::IsItemHovered()) ImGui::SetTooltip("%s", url.c_str());
     ImGui::PopID();
 }
-std::string FormatDependencyStatus(const DesktopDependencyInfo& dep, SemanticTone& outTone) {
-    std::string status;
-    if (dep.kind == GAKU_DEPENDENCY_CONFLICT) {
-        if (dep.satisfied) {
-            outTone = SemanticTone::Green;
-            status = T(Key::Satisfied);
-        } else {
-            outTone = SemanticTone::Red;
-            status = T(Key::ConflictState);
-            if (!dep.actualVersion.empty()) status += " (" + ManagerStrings::FormatVersion(dep.actualVersion) + ")";
-        }
-    } else if (dep.satisfied) {
-        outTone = dep.cycleDegraded ? SemanticTone::Amber : SemanticTone::Green;
-        status = T(Key::Satisfied);
-        if (!dep.actualVersion.empty()) status += " (" + ManagerStrings::FormatVersion(dep.actualVersion) + ")";
-    } else {
-        outTone = dep.kind == GAKU_DEPENDENCY_REQUIRED ? SemanticTone::Red : SemanticTone::Amber;
-        if (dep.targetState == GAKU_PLUGIN_STATE_DISABLED) {
-            status = T(Key::Disabled);
-        } else if (dep.targetState == GAKU_PLUGIN_STATE_NOT_FOUND) {
-            status = T(Key::Missing);
-        } else if (!dep.actualVersion.empty()) {
-            status = std::string(T(Key::Mismatch)) + " (" + ManagerStrings::FormatVersion(dep.actualVersion) + ")";
-        } else if (dep.targetState == GAKU_PLUGIN_STATE_DEPENDENCY_ERROR) {
-            status = T(Key::DependencyError);
-        } else if (dep.targetState == GAKU_PLUGIN_STATE_INCOMPATIBLE) {
-            status = T(Key::Incompatible);
-        } else if (dep.targetState == GAKU_PLUGIN_STATE_FAILED) {
-            status = T(Key::Failed);
-        } else {
-            status = T(Key::Missing);
-        }
-    }
-    if (dep.cycleDegraded) {
-        status += " [";
-        status += T(Key::CycleDegraded);
-        status += "]";
-    }
-    return status;
-}
 void DrawPluginDetails(const DesktopPluginPanel* plugin) {
     const float detailHeight = (std::max)(160.0f, ImGui::GetContentRegionAvail().y);
     if (ImGui::BeginChild("##PluginDetails", ImVec2(0.0f, detailHeight), true)) {
@@ -1059,50 +1019,6 @@ void DrawPluginDetails(const DesktopPluginPanel* plugin) {
                 DrawLinkRow("Repo", Key::Repository, plugin->repositoryUrl);
                 DrawLinkRow("Release", Key::ReleasePage, plugin->releaseUrl);
                 DrawLinkRow("Issues", Key::IssuesPage, plugin->issuesUrl);
-            }
-
-            ImGui::Spacing();
-            ImGui::Separator();
-            ImGui::TextUnformatted(T(Key::Dependencies));
-            if (plugin->dependencies.empty()) {
-                ImGui::TextDisabled("%s", T(Key::NoDependencies));
-            } else if (ImGui::BeginTable("##PluginDeps", 4,
-                    ImGuiTableFlags_Borders | ImGuiTableFlags_RowBg | ImGuiTableFlags_SizingStretchProp)) {
-                ImGui::TableSetupColumn("", ImGuiTableColumnFlags_WidthStretch, 0.7f);
-                ImGui::TableSetupColumn(T(Key::Plugin), ImGuiTableColumnFlags_WidthStretch, 1.5f);
-                ImGui::TableSetupColumn(T(Key::Version), ImGuiTableColumnFlags_WidthStretch, 0.9f);
-                ImGui::TableSetupColumn(T(Key::State), ImGuiTableColumnFlags_WidthStretch, 1.2f);
-                ImGui::TableHeadersRow();
-                for (const auto& dep : plugin->dependencies) {
-                    ImGui::PushID(dep.pluginId.c_str());
-                    ImGui::TableNextRow();
-                    ImGui::TableNextColumn();
-                    const Key kindKey = dep.kind == GAKU_DEPENDENCY_CONFLICT ? Key::ConflictState :
-                        dep.kind == GAKU_DEPENDENCY_OPTIONAL ? Key::Optional : Key::Required;
-                    ImGui::TextUnformatted(T(kindKey));
-
-                    ImGui::TableNextColumn();
-                    if (!dep.displayName.empty() && dep.displayName != dep.pluginId) {
-                        ImGui::Text("%s (%s)", dep.displayName.c_str(), dep.pluginId.c_str());
-                    } else {
-                        ImGui::TextUnformatted(dep.pluginId.c_str());
-                    }
-
-                    ImGui::TableNextColumn();
-                    ImGui::TextUnformatted(dep.versionRange.empty() ? "*" : dep.versionRange.c_str());
-
-                    ImGui::TableNextColumn();
-                    SemanticTone depTone = SemanticTone::Green;
-                    const std::string depStatus = FormatDependencyStatus(dep, depTone);
-                    ImGui::PushStyleColor(ImGuiCol_Text, SemanticColor(depTone));
-                    ImGui::TextUnformatted(depStatus.c_str());
-                    ImGui::PopStyleColor();
-                    if (!dep.diagnostic.empty() && ImGui::IsItemHovered()) {
-                        ImGui::SetTooltip("%s", dep.diagnostic.c_str());
-                    }
-                    ImGui::PopID();
-                }
-                ImGui::EndTable();
             }
         }
     } else {
@@ -2419,11 +2335,16 @@ DWORD WorkerBody() {
     LogInfo("[DesktopUI] independent Win32/D3D11 control window ready hwnd=%p thread=%lu; no game presentation hooks", window, g_uiThread.load());
     bool wasRendering = false;
     bool webIdleSkipping = false;
+    bool wasWebViewActive = false;
     int webSettleFrames = 2;
     double lastWebTickMs = 0.0;
     double lastSnapshotPollMs = 0.0;
     std::string lastRenderedPlugin;
     constexpr double kWebPanelIdleTickMs = 100.0;
+    auto flushDwmComposition = [window]() {
+        RedrawWindow(window, nullptr, nullptr, RDW_INVALIDATE | RDW_UPDATENOW);
+        UpdateWindow(window);
+    };
 #if defined(GAKULOADER_DESKTOP_UI_TEST)
     const bool forceTestFrames = g_testHooks.beginCpuFrame != nullptr;
 #else
@@ -2453,18 +2374,21 @@ DWORD WorkerBody() {
         wasRendering = render;
         if (!render) {
             webIdleSkipping = false;
+            wasWebViewActive = false;
             webSettleFrames = 2;
             HideWebPanel();
         }
         bool forceImmediateWake = false;
         if (render) {
             const double nowMs = NowMs();
+            const bool selectedChangedAwayFromWeb = wasWebViewActive && (g_selectedPlugin != lastRenderedPlugin);
             bool needRenderFrame = true;
             if (g_webViewActive.load(std::memory_order_acquire) && !forceTestFrames) {
                 if (windowMessagePumped || g_resizeWidth || g_resizeHeight || g_fontsDirty ||
                     g_appearanceDirty || g_saveAppearance || g_managerAction ||
                     g_returnFocusToImGui || g_clipboardWritePending ||
-                    g_selectedPlugin != lastRenderedPlugin || g_fileDrop.DragActive()) {
+                    selectedChangedAwayFromWeb || g_fileDrop.DragActive()) {
+                    webIdleSkipping = false;
                     webSettleFrames = 2;
                 }
                 const WebPanelState* activePanel = !g_activeWebPanelId.empty() ? FindWebPanel(g_activeWebPanelId) : nullptr;
@@ -2476,14 +2400,18 @@ DWORD WorkerBody() {
                 if (panelNeedsFrame) {
                     webSettleFrames = (std::max)(webSettleFrames, 1);
                 }
-                needRenderFrame = becameVisible || (webSettleFrames > 0);
+                needRenderFrame = becameVisible || selectedChangedAwayFromWeb || (webSettleFrames > 0);
             } else {
                 webSettleFrames = 2;
+                if (wasWebViewActive) {
+                    webIdleSkipping = false;
+                    forceImmediateWake = true;
+                }
             }
 
             if (needRenderFrame) {
                 RefreshClipboard();
-                if (!RenderFrame(becameVisible || webIdleSkipping)) {
+                if (!RenderFrame(becameVisible || webIdleSkipping || selectedChangedAwayFromWeb)) {
                     LogWarn("[DesktopUI] control-window device lost; desktop stops, game rendering is untouched");
                     break;
                 }
@@ -2495,6 +2423,10 @@ DWORD WorkerBody() {
                     lastSnapshotPollMs = nowMs;
                 } else {
                     webSettleFrames = 2;
+                    if (wasWebViewActive || selectedChangedAwayFromWeb) {
+                        forceImmediateWake = true;
+                        flushDwmComposition();
+                    }
                 }
             } else {
                 // WebView2 owns the content region and composites independently; skip
@@ -2524,19 +2456,34 @@ DWORD WorkerBody() {
                     webIdleSkipping = false;
                     lastRenderedPlugin = g_selectedPlugin;
                     lastWebTickMs = nowMs;
+                    if (!g_webViewActive.load(std::memory_order_acquire)) {
+                        forceImmediateWake = true;
+                        flushDwmComposition();
+                    }
                 } else if (nowMs - lastWebTickMs >= kWebPanelIdleTickMs) {
                     lastWebTickMs = nowMs;
                     g_inCallback = true;
                     DispatchWebPanelTick(g_activeWebPanelId.c_str());
                     g_inCallback = false;
-                    if (!g_webViewActive.load(std::memory_order_acquire)) {
+                    if (!g_webViewActive.load(std::memory_order_acquire) || g_selectedPlugin != lastRenderedPlugin) {
+                        webIdleSkipping = false;
                         webSettleFrames = 2;
                         forceImmediateWake = true;
+                        RefreshClipboard();
+                        if (!RenderFrame(true)) {
+                            LogWarn("[DesktopUI] control-window device lost; desktop stops, game rendering is untouched");
+                            break;
+                        }
+                        lastRenderedPlugin = g_selectedPlugin;
+                        if (!g_webViewActive.load(std::memory_order_acquire)) {
+                            flushDwmComposition();
+                        }
                     }
                 }
             }
             SyncWebDropCatcher(window);
             FlushClipboard();
+            wasWebViewActive = g_webViewActive.load(std::memory_order_acquire);
         }
         // Modal dialogs run with every ImGui/callback scope unwound, including
         // when the controls were minimized after submitting the request.

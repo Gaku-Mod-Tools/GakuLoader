@@ -133,6 +133,7 @@ struct TestHooks {
     std::function<void()> shutdown;
 };
 void ConfigureTest(const TestHooks& hooks);
+RECT LastBoundsForTest(const std::string& panelId);
 void SimulateProcessFailedForTest(const std::string& panelId, const std::string& diagnostic, bool browserExited = false);
 void SimulateFocusForTest(const std::string& panelId, bool focused);
 void SimulateTabLeaveForTest(const std::string& panelId, bool forward);

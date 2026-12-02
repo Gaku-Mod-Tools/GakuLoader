@@ -228,6 +228,75 @@ void UrlAndSummaryChecks() {
     std::puts("ok: SanitizeExternalUrl, ResolveLocalizedSummary, ExtractMetadata");
 }
 
+void ManifestSyncChecks() {
+    GakuLoader::LoadedPlugin plugin;
+    plugin.id = "gaku.sample";
+    plugin.hasMetadata = true;
+    plugin.summary = "DLL summary";
+    plugin.localizedSummaries = {{"ja", "DLL ja"}, {"en", "DLL summary"}};
+    plugin.originalAuthor = "Original Author";
+    plugin.maintainers = {"Old Maintainer"};
+
+    std::vector<std::string> warnings;
+    assert(!ApplyManifestJson("not-json", plugin, warnings) && !warnings.empty());
+    warnings.clear();
+    assert(!ApplyManifestJson(R"({"schema":"other/1","id":"gaku.sample"})", plugin, warnings) && !warnings.empty());
+    warnings.clear();
+    assert(!ApplyManifestJson(R"({"schema":"gakuloader-plugin/1","id":"other.plugin"})", plugin, warnings) && !warnings.empty());
+    warnings.clear();
+    assert(!ApplyManifestJson(R"({"schema":"gakuloader-plugin/1","id":"gaku.sample","kind":"bogus"})", plugin, warnings) && !warnings.empty());
+    assert(plugin.summary == "DLL summary" && plugin.originalAuthor == "Original Author");
+
+    // Matching manifest (even with different localizedSummaries key order) produces zero warnings.
+    warnings.clear();
+    assert(ApplyManifestJson(R"({
+        "schema": "gakuloader-plugin/1",
+        "id": "gaku.sample",
+        "kind": "plugin",
+        "summary": "DLL summary",
+        "localizedSummaries": { "en": "DLL summary", "JA": "DLL ja" },
+        "authors": ["Original Author"],
+        "maintainers": ["Old Maintainer"]
+    })", plugin, warnings));
+    assert(warnings.empty());
+
+    // Divergent manifest warns and overrides summary, localizedSummaries, originalAuthor, and maintainers.
+    warnings.clear();
+    assert(ApplyManifestJson(R"({
+        "schema": "gakuloader-plugin/1",
+        "id": "gaku.sample",
+        "kind": "plugin",
+        "summary": "Manifest summary",
+        "localizedSummaries": { "zh-Hans": "Manifest zh", "en": "Manifest summary" },
+        "authors": ["crested-ezios"],
+        "maintainers": []
+    })", plugin, warnings));
+    assert(warnings.size() == 4);
+    assert(plugin.summary == "Manifest summary");
+    assert(ResolveLocalizedSummary(plugin.summary, plugin.localizedSummaries, "zh-Hans") == "Manifest zh");
+    assert(plugin.originalAuthor == "crested-ezios");
+    assert(plugin.maintainers.empty());
+
+    // Derived plugin with multiple authors and maintainers, starting with no DLL metadata.
+    GakuLoader::LoadedPlugin noDllMeta;
+    noDllMeta.id = "gaku.derived";
+    noDllMeta.hasMetadata = false;
+    warnings.clear();
+    assert(ApplyManifestJson(R"({
+        "schema": "gakuloader-plugin/1",
+        "id": "gaku.derived",
+        "summary": "Derived summary",
+        "authors": ["Upstream One", "Upstream Two"],
+        "maintainers": ["crested-ezios"]
+    })", noDllMeta, warnings));
+    assert(warnings.empty());
+    assert(noDllMeta.hasMetadata);
+    assert(noDllMeta.summary == "Derived summary");
+    assert(noDllMeta.originalAuthor == "Upstream One, Upstream Two");
+    assert(noDllMeta.maintainers.size() == 1 && noDllMeta.maintainers[0] == "crested-ezios");
+    std::puts("ok: ApplyManifestJson validation, divergence warnings, and metadata sync");
+}
+
 PluginCandidate MakeCandidate(
     std::string id,
     std::string version,
@@ -407,6 +476,24 @@ void HostIntegrationChecks(const std::filesystem::path& root) {
         std::filesystem::copy_options::overwrite_existing));
     assert(WritePrivateProfileStringW(L"plugins", L"disabled-probe.dll", L"false", iniPath.c_str()));
 
+    // Cached gakuloader-plugin/1 manifest for meta.opt_cycle_b under PluginData/gaku.market/manifests/.
+    const auto manifestsDir = local / L"PluginData" / L"gaku.market" / L"manifests";
+    std::filesystem::create_directories(manifestsDir);
+    {
+        std::ofstream manifest(manifestsDir / L"meta.opt_cycle_b.json", std::ios::binary);
+        manifest << R"({
+            "schema": "gakuloader-plugin/1",
+            "id": "meta.opt_cycle_b",
+            "kind": "plugin",
+            "summary": "Manifest synced opt_cycle_b summary",
+            "localizedSummaries": {
+                "zh-Hans": "清单同步摘要"
+            },
+            "authors": ["crested-ezios"],
+            "maintainers": ["Maintainer Sync"]
+        })";
+    }
+
     GakuLoader::DisableHotkeyPollerForTest();
     GakuLoader::Initialize(root, local);
     GakuLoader::ActivatePlugins();
@@ -446,6 +533,11 @@ void HostIntegrationChecks(const std::filesystem::path& root) {
 
     assert(optA.activated && !optA.failed && optA.loadState == GAKU_PLUGIN_STATE_ACTIVATED);
     assert(optB.activated && !optB.failed && optB.loadState == GAKU_PLUGIN_STATE_ACTIVATED);
+    assert(optB.hasMetadata);
+    assert(optB.summary == "Manifest synced opt_cycle_b summary");
+    assert(ResolveLocalizedSummary(optB.summary, optB.localizedSummaries, "zh-Hans") == "清单同步摘要");
+    assert(optB.originalAuthor == "crested-ezios");
+    assert(optB.maintainers.size() == 1 && optB.maintainers[0] == "Maintainer Sync");
     assert(sysRole.activated && !sysRole.failed && sysRole.isSystemPlugin && !base.isSystemPlugin);
 
     // Exercise gakuloader.plugin-management host service directly via sysRole's host table.
@@ -497,6 +589,8 @@ void HostIntegrationChecks(const std::filesystem::path& root) {
 
     const auto& snapOptA = FindSnapshotPlugin(snap, "meta.opt_cycle_a");
     const auto& snapOptB = FindSnapshotPlugin(snap, "meta.opt_cycle_b");
+    assert(snapOptB.hasMetadata && snapOptB.originalAuthor == "crested-ezios" &&
+        snapOptB.summary == "Manifest synced opt_cycle_b summary");
     const bool hasCycleDegraded =
         (!snapOptA.dependencies.empty() && snapOptA.dependencies[0].cycleDegraded) ||
         (!snapOptB.dependencies.empty() && snapOptB.dependencies[0].cycleDegraded);
@@ -552,6 +646,7 @@ int wmain(int argc, wchar_t** argv) {
     SemVerChecks();
     RangeChecks();
     UrlAndSummaryChecks();
+    ManifestSyncChecks();
     GraphChecks();
     HostIntegrationChecks(root);
 

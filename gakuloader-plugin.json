@@ -15,8 +15,9 @@
     "ja": "学園アイドルマスター PC 版向けのネイティブ x64 DLL プラグインローダー、F1 管理オーバーレイおよびアトミック自己更新ホスト。"
   },
   "authors": [
-    "Gaku-Mod-Tools"
+    "crested-ezios"
   ],
+  "maintainers": [],
   "license": "GPL-3.0-only",
   "categories": [
     "core",

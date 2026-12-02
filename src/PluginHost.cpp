@@ -2196,6 +2196,13 @@ void ActivatePlugins() {
                     plugin.id.c_str(), metaStatus);
             }
         }
+        if (!g_localRootW.empty()) {
+            std::vector<std::string> manifestWarnings;
+            Metadata::LoadAndApplyCachedManifest(std::filesystem::path(g_localRootW), plugin, manifestWarnings);
+            for (const auto& warning : manifestWarnings) {
+                HostLogWarn("[Metadata] %s: %s", plugin.id.c_str(), warning.c_str());
+            }
+        }
         candidates.push_back({std::move(plugin), true});
     }
 

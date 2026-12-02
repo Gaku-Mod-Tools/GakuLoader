@@ -8,11 +8,15 @@
 
 #pragma once
 #include "Host.hpp"
+#include "PluginPaths.hpp"
 #include "GakuPluginMetadata.h"
+#include <nlohmann/json.hpp>
 #include <algorithm>
 #include <cctype>
 #include <cstdint>
 #include <cstring>
+#include <filesystem>
+#include <fstream>
 #include <limits>
 #include <string>
 #include <string_view>
@@ -580,6 +584,185 @@ inline bool ExtractMetadata(
     }
 
     return true;
+}
+
+namespace detail {
+
+inline bool LocalizedSummariesEqual(
+    const std::vector<std::pair<std::string, std::string>>& a,
+    const std::vector<std::pair<std::string, std::string>>& b) {
+    if (a.size() != b.size()) return false;
+    auto normalize = [](const std::vector<std::pair<std::string, std::string>>& src) {
+        std::vector<std::pair<std::string, std::string>> out;
+        out.reserve(src.size());
+        for (const auto& [tag, text] : src) {
+            std::string lowerTag;
+            lowerTag.reserve(tag.size());
+            for (char c : tag) lowerTag.push_back(ToAsciiLower(c));
+            out.emplace_back(std::move(lowerTag), text);
+        }
+        std::sort(out.begin(), out.end());
+        return out;
+    };
+    return normalize(a) == normalize(b);
+}
+
+} // namespace detail
+
+inline bool ApplyManifestJson(
+    std::string_view jsonText,
+    LoadedPlugin& plugin,
+    std::vector<std::string>& warnings) {
+    const auto doc = nlohmann::json::parse(jsonText.begin(), jsonText.end(), nullptr, false);
+    if (doc.is_discarded() || !doc.is_object()) {
+        warnings.push_back("cached manifest is not a valid JSON object");
+        return false;
+    }
+
+    const auto schemaIt = doc.find("schema");
+    if (schemaIt == doc.end() || !schemaIt->is_string() ||
+        schemaIt->get_ref<const std::string&>() != "gakuloader-plugin/1") {
+        warnings.push_back("cached manifest has invalid or unsupported schema");
+        return false;
+    }
+
+    const auto idIt = doc.find("id");
+    if (idIt == doc.end() || !idIt->is_string() ||
+        idIt->get_ref<const std::string&>() != plugin.id) {
+        warnings.push_back("cached manifest id does not match plugin id");
+        return false;
+    }
+
+    const auto kindIt = doc.find("kind");
+    if (kindIt != doc.end()) {
+        if (!kindIt->is_string()) {
+            warnings.push_back("cached manifest kind must be a string");
+            return false;
+        }
+        const auto& kind = kindIt->get_ref<const std::string&>();
+        if (kind != "plugin" && kind != "system-plugin" && kind != "loader") {
+            warnings.push_back("cached manifest has unknown kind: " + kind);
+            return false;
+        }
+    }
+
+    constexpr size_t kMaxArrayItems = 64;
+    const bool hadDllMeta = plugin.hasMetadata;
+
+    if (const auto it = doc.find("summary"); it != doc.end() && it->is_string()) {
+        std::string manifestSummary = detail::SafeCopyCString(it->get_ref<const std::string&>().c_str(), 1024);
+        if (!manifestSummary.empty()) {
+            if (hadDllMeta && !plugin.summary.empty() && plugin.summary != manifestSummary) {
+                warnings.push_back("DLL summary diverges from cached manifest; using manifest summary");
+            }
+            plugin.summary = std::move(manifestSummary);
+        }
+    }
+
+    if (const auto it = doc.find("localizedSummaries"); it != doc.end() && it->is_object()) {
+        std::vector<std::pair<std::string, std::string>> manifestLocalized;
+        manifestLocalized.reserve((std::min)(it->size(), kMaxArrayItems));
+        for (const auto& [tag, val] : it->items()) {
+            if (manifestLocalized.size() >= kMaxArrayItems) {
+                warnings.push_back("manifest localizedSummaries exceeds limit; truncated");
+                break;
+            }
+            if (!val.is_string()) continue;
+            std::string cleanTag = detail::SafeCopyCString(tag.c_str(), 64);
+            std::string cleanText = detail::SafeCopyCString(val.get_ref<const std::string&>().c_str(), 1024);
+            if (!cleanTag.empty() && !cleanText.empty()) {
+                manifestLocalized.emplace_back(std::move(cleanTag), std::move(cleanText));
+            }
+        }
+        if (!manifestLocalized.empty()) {
+            if (hadDllMeta && !plugin.localizedSummaries.empty() &&
+                !detail::LocalizedSummariesEqual(plugin.localizedSummaries, manifestLocalized)) {
+                warnings.push_back("DLL localizedSummaries diverges from cached manifest; using manifest localizedSummaries");
+            }
+            plugin.localizedSummaries = std::move(manifestLocalized);
+        }
+    }
+
+    if (const auto it = doc.find("authors"); it != doc.end() && it->is_array()) {
+        std::string joinedAuthors;
+        size_t count = 0;
+        for (const auto& entry : *it) {
+            if (count >= kMaxArrayItems) {
+                warnings.push_back("manifest authors exceeds limit; truncated");
+                break;
+            }
+            if (!entry.is_string()) continue;
+            std::string author = detail::SafeCopyCString(entry.get_ref<const std::string&>().c_str(), 256);
+            if (author.empty()) continue;
+            if (!joinedAuthors.empty()) joinedAuthors += ", ";
+            joinedAuthors += author;
+            ++count;
+        }
+        if (!joinedAuthors.empty()) {
+            if (hadDllMeta && !plugin.originalAuthor.empty() && plugin.originalAuthor != joinedAuthors) {
+                warnings.push_back("DLL originalAuthor diverges from cached manifest; using manifest authors");
+            }
+            plugin.originalAuthor = std::move(joinedAuthors);
+        }
+    }
+
+    if (const auto it = doc.find("maintainers"); it != doc.end() && it->is_array()) {
+        std::vector<std::string> manifestMaintainers;
+        manifestMaintainers.reserve((std::min)(it->size(), kMaxArrayItems));
+        for (const auto& entry : *it) {
+            if (manifestMaintainers.size() >= kMaxArrayItems) {
+                warnings.push_back("manifest maintainers exceeds limit; truncated");
+                break;
+            }
+            if (!entry.is_string()) continue;
+            std::string maintainer = detail::SafeCopyCString(entry.get_ref<const std::string&>().c_str(), 256);
+            if (!maintainer.empty()) {
+                manifestMaintainers.push_back(std::move(maintainer));
+            }
+        }
+        if (hadDllMeta && !plugin.maintainers.empty() && plugin.maintainers != manifestMaintainers) {
+            warnings.push_back("DLL maintainers diverges from cached manifest; using manifest maintainers");
+        }
+        plugin.maintainers = std::move(manifestMaintainers);
+    }
+
+    plugin.hasMetadata = true;
+    return true;
+}
+
+inline bool LoadAndApplyCachedManifest(
+    const std::filesystem::path& localRoot,
+    LoadedPlugin& plugin,
+    std::vector<std::string>& warnings) {
+    if (localRoot.empty() || !PluginPaths::ValidNamespace(plugin.id)) {
+        return false;
+    }
+    const std::wstring wideId(plugin.id.begin(), plugin.id.end());
+    const std::filesystem::path manifestPath =
+        localRoot / L"PluginData" / L"gaku.market" / L"manifests" / (wideId + L".json");
+    std::error_code ec;
+    if (!std::filesystem::is_regular_file(manifestPath, ec) || ec) {
+        return false;
+    }
+    const auto fileSize = std::filesystem::file_size(manifestPath, ec);
+    constexpr uintmax_t kMaxManifestBytes = 1024u * 1024u;
+    if (ec || fileSize == 0 || fileSize > kMaxManifestBytes) {
+        if (!ec && fileSize > kMaxManifestBytes) {
+            warnings.push_back("cached manifest exceeds 1 MiB limit; ignored");
+        }
+        return false;
+    }
+    std::ifstream file(manifestPath, std::ios::binary);
+    if (!file) {
+        warnings.push_back("failed to open cached manifest");
+        return false;
+    }
+    std::string content(static_cast<size_t>(fileSize), '\0');
+    if (!file.read(content.data(), static_cast<std::streamsize>(fileSize))) {
+        warnings.push_back("failed to read cached manifest");
+        return false;
+    }
+    return ApplyManifestJson(content, plugin, warnings);
 }
 
 struct PluginCandidate {
