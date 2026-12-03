@@ -419,6 +419,7 @@ struct WebPanelState {
     bool hasFocus = false;
     uint64_t generation = 0;
     std::string diagnostic;
+    LocalizedReason diagnosticCode;
     RECT bounds{};
     bool hasBounds = false;
 };
@@ -941,8 +942,9 @@ void DrawLinkRow(const char* inspectSuffix, Key labelKey, const std::string& url
     ImGui::PopID();
 }
 void DrawPluginDetails(const DesktopPluginPanel* plugin) {
+    ImGui::Separator();
     const float detailHeight = (std::max)(160.0f, ImGui::GetContentRegionAvail().y);
-    if (ImGui::BeginChild("##PluginDetails", ImVec2(0.0f, detailHeight), true)) {
+    if (ImGui::BeginChild("##PluginDetails", ImVec2(0.0f, detailHeight), false)) {
         InspectUiItem("details.Card", plugin ? plugin->id.c_str() : "");
         if (!plugin) {
             ImGui::TextWrapped("%s", T(Key::SelectPluginHint));
@@ -982,8 +984,9 @@ void DrawPluginDetails(const DesktopPluginPanel* plugin) {
             const bool isErrorState = plugin->failed ||
                 plugin->loadState == GAKU_PLUGIN_STATE_DEPENDENCY_ERROR ||
                 plugin->loadState == GAKU_PLUGIN_STATE_INCOMPATIBLE;
-            if (isErrorState && (!plugin->statusReason.empty() || plugin->failed)) {
-                const char* message = !plugin->statusReason.empty() ? plugin->statusReason.c_str() : T(Key::FailedHelp);
+            if (isErrorState && (!plugin->statusReason.empty() || plugin->statusReasonCode.IsSet() || plugin->failed)) {
+                const std::string resolved = ManagerStrings::ResolveReason(plugin->statusReason, plugin->statusReasonCode);
+                const char* message = !resolved.empty() ? resolved.c_str() : T(Key::FailedHelp);
                 ImGui::Spacing();
                 ImGui::PushStyleColor(ImGuiCol_Text, SemanticColor(SemanticTone::Red));
                 ImGui::TextWrapped("%s", message);
@@ -1027,7 +1030,6 @@ void DrawPluginDetails(const DesktopPluginPanel* plugin) {
     ImGui::EndChild();
 }
 void DrawPluginList(const DesktopHostSnapshot& snapshot) {
-    ImGui::TextWrapped("%s", T(Key::SummaryHelp));
     ImGui::Text("%s: %zu | %s: %s | %s", T(Key::Count), snapshot.plugins.size(), T(Key::Runtime),
         T(snapshot.runtimeReady ? Key::Ready : Key::Waiting), T(snapshot.shuttingDown ? Key::Stopping : Key::Running));
 
@@ -1275,10 +1277,12 @@ void DrawHotkeysPage() {
             ImGui::TableNextColumn();
             if (ImGui::SmallButton(T(Key::Edit))) BeginHotkeyEditor(row);
             InspectUiItem("hotkey.Edit");
+            ImGui::SameLine();
             if (ImGui::SmallButton(T(Key::Unbind))) g_managerAction = [row] {
                 g_saveFailed = Hotkeys::SetOverride(ConfigPath(), row.pluginId.c_str(), row.actionId.c_str(), 0, 0) != GAKU_OK;
             };
             InspectUiItem("hotkey.Unbind");
+            ImGui::SameLine();
             if (ImGui::SmallButton(T(Key::Reset))) g_managerAction = [row] {
                 g_saveFailed = Hotkeys::ResetOverride(ConfigPath(), row.pluginId.c_str(), row.actionId.c_str()) != GAKU_OK;
             };
@@ -1543,21 +1547,23 @@ void DrawHostShell(bool pluginGateHeld) {
         ImGui::Text("%s  %s", selected->name.c_str(), ManagerStrings::FormatVersion(selected->version).c_str()); ImGui::Separator();
         if (selected->failed) {
             ImGui::TextWrapped("%s", T(Key::FailedHelp));
-            if (!selected->statusReason.empty()) {
+            const std::string resolvedReason = ManagerStrings::ResolveReason(selected->statusReason, selected->statusReasonCode);
+            if (!resolvedReason.empty()) {
                 ImGui::Spacing();
                 ImGui::PushStyleColor(ImGuiCol_Text, SemanticColor(SemanticTone::Red));
-                ImGui::TextWrapped("%s", selected->statusReason.c_str());
+                ImGui::TextWrapped("%s", resolvedReason.c_str());
                 ImGui::PopStyleColor();
             }
         } else if ((selected->loadState == GAKU_PLUGIN_STATE_DEPENDENCY_ERROR ||
                     selected->loadState == GAKU_PLUGIN_STATE_INCOMPATIBLE ||
                     selected->loadState == GAKU_PLUGIN_STATE_DISABLED) &&
-                   !selected->statusReason.empty()) {
+                   (!selected->statusReason.empty() || selected->statusReasonCode.IsSet())) {
+            const std::string resolvedReason = ManagerStrings::ResolveReason(selected->statusReason, selected->statusReasonCode);
             ImGui::TextWrapped("%s", T(PluginStateKey(*selected)));
             ImGui::Spacing();
             ImGui::PushStyleColor(ImGuiCol_Text, SemanticColor(
                 selected->loadState == GAKU_PLUGIN_STATE_DISABLED ? SemanticTone::Amber : SemanticTone::Red));
-            ImGui::TextWrapped("%s", selected->statusReason.c_str());
+            ImGui::TextWrapped("%s", resolvedReason.c_str());
             ImGui::PopStyleColor();
         } else if (!selected->hasPanel) ImGui::TextWrapped("%s", T(Key::NoPanel));
         else {
@@ -1576,9 +1582,11 @@ void DrawHostShell(bool pluginGateHeld) {
                 DrawSpinner(); ImGui::SameLine();
                 ImGui::TextUnformatted(T(Key::Waiting));
             }
-            if (webFailed && !activePanel->diagnostic.empty()) {
+            if (webFailed && (!activePanel->diagnostic.empty() || activePanel->diagnosticCode.IsSet())) {
+                const std::string resolvedDiag = ManagerStrings::ResolveReason(
+                    activePanel->diagnostic, activePanel->diagnosticCode);
                 ImGui::Spacing();
-                ImGui::TextWrapped("%s", activePanel->diagnostic.c_str());
+                ImGui::TextWrapped("%s", resolvedDiag.c_str());
             }
             static double lastSlowPanelReport = -1.0e9;
             if (panelElapsed >= 16.0 && panelStarted - lastSlowPanelReport >= 2000.0) {
@@ -1928,15 +1936,22 @@ bool BindWebPanel(const std::string& pluginId) {
     }
     auto entry = std::make_unique<WebPanelState>();
     entry->pluginId = pluginId;
-    auto failBind = [&](const std::string& diag) {
+    auto failBind = [&](const std::string& diag, const LocalizedReason& code = {}) {
         g_webviewDiag = diag;
         entry->bound = false;
         entry->failed = true;
         entry->diagnostic = diag;
+        entry->diagnosticCode = code;
         g_webPanels[pluginId] = std::move(entry);
         LogWarn("[DesktopUI] WebView2 plugin panel unavailable for %s; using ImGui content panel. %s",
             pluginId.c_str(), diag.c_str());
         return false;
+    };
+    auto failBindKey = [&](Key key, std::string arg0 = {}) {
+        LocalizedReason code{};
+        std::string diag;
+        ManagerStrings::SetLocalizedReason(diag, code, key, std::move(arg0));
+        return failBind(diag, code);
     };
     GakuWebPanelServiceV1 service{};
     if (QueryWebPanelService(pluginId.c_str(), &service) != GAKU_OK) return false;
@@ -1947,7 +1962,7 @@ bool BindWebPanel(const std::string& pluginId) {
         !assets.assetsDir || !*assets.assetsDir ||
         !assets.entryPath || !*assets.entryPath ||
         !assets.virtualHost || !*assets.virtualHost) {
-        return failBind("Web panel assets are unavailable (status " + std::to_string(assetStatus) + ").");
+        return failBindKey(Key::DiagWebPanelAssetsUnavailable, std::to_string(assetStatus));
     }
     const auto envConfig = BuildWebEnvironmentConfig();
     LogWebEnvironmentGpuAlignment(envConfig);
@@ -1959,14 +1974,14 @@ bool BindWebPanel(const std::string& pluginId) {
     panelConfig.uiScale = g_currentUiScale;
     panelConfig.theme = static_cast<uint32_t>(g_currentTheme);
     if (!panelConfig.assetsDir.is_absolute() || !WebView2Ui::IsValidPanelConfig(panelConfig)) {
-        return failBind("WebView2 panel assets configuration is invalid.");
+        return failBindKey(Key::DiagWebPanelConfigInvalid);
     }
     std::error_code ec;
     if (!std::filesystem::is_directory(panelConfig.assetsDir, ec) || ec) {
-        return failBind("Web panel assets directory is missing.");
+        return failBindKey(Key::DiagWebPanelAssetsDirMissing);
     }
     if (!std::filesystem::is_regular_file(panelConfig.assetsDir / panelConfig.entryPath, ec) || ec) {
-        return failBind("Web panel entry document is missing.");
+        return failBindKey(Key::DiagWebPanelEntryMissing);
     }
     const uint64_t generation = g_webPanelGeneration.fetch_add(1, std::memory_order_acq_rel) + 1;
     entry->generation = generation;

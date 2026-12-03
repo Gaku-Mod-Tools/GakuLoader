@@ -8,6 +8,7 @@
 
 #pragma once
 #include "Host.hpp"
+#include "ManagerStrings.hpp"
 #include "PluginPaths.hpp"
 #include "GakuPluginMetadata.h"
 #include <nlohmann/json.hpp>
@@ -816,6 +817,7 @@ inline void ResolveAndSortPlugins(
             cand.plugin.activated = false;
             cand.plugin.failed = false;
             cand.plugin.statusReason.clear();
+            cand.plugin.statusReasonCode = {};
         }
         if (!cand.plugin.id.empty() && !idToIndex.count(cand.plugin.id)) {
             idToIndex.emplace(cand.plugin.id, i);
@@ -831,7 +833,11 @@ inline void ResolveAndSortPlugins(
         if (!ParseSemVerRange(cand.plugin.minLoaderVersion, range, /*bareIsMinimum=*/true)) {
             cand.plugin.loadState = GAKU_PLUGIN_STATE_INCOMPATIBLE;
             cand.plugin.failed = true;
-            cand.plugin.statusReason = "Invalid minLoaderVersion: " + cand.plugin.minLoaderVersion;
+            ManagerStrings::SetLocalizedReason(
+                cand.plugin.statusReason,
+                cand.plugin.statusReasonCode,
+                ManagerStrings::Key::StatusInvalidMinLoaderVersion,
+                cand.plugin.minLoaderVersion);
             diagnostics.push_back(cand.plugin.id + ": " + cand.plugin.statusReason);
             continue;
         }
@@ -840,8 +846,12 @@ inline void ResolveAndSortPlugins(
         if (!SatisfiesSemVerRange(loaderVersion, range, loaderValid) || !loaderValid) {
             cand.plugin.loadState = GAKU_PLUGIN_STATE_INCOMPATIBLE;
             cand.plugin.failed = true;
-            cand.plugin.statusReason = "Requires GakuLoader " + cand.plugin.minLoaderVersion +
-                " (current " + std::string(loaderVersion) + ")";
+            ManagerStrings::SetLocalizedReason(
+                cand.plugin.statusReason,
+                cand.plugin.statusReasonCode,
+                ManagerStrings::Key::StatusRequiresGakuLoader,
+                cand.plugin.minLoaderVersion,
+                std::string(loaderVersion));
             diagnostics.push_back(cand.plugin.id + ": " + cand.plugin.statusReason);
         }
     }
@@ -872,11 +882,17 @@ inline void ResolveAndSortPlugins(
             SemVerRange range;
             if (!ParseSemVerRange(dep.versionRange, range, /*bareIsMinimum=*/false)) {
                 dep.satisfied = false;
-                dep.diagnostic = "Invalid conflict version range '" + dep.versionRange + "' for " + dep.pluginId;
+                ManagerStrings::SetLocalizedReason(
+                    dep.diagnostic,
+                    dep.diagnosticCode,
+                    ManagerStrings::Key::StatusInvalidConflictVersionRange,
+                    dep.versionRange,
+                    dep.pluginId);
                 if (!cand.plugin.failed) {
                     cand.plugin.loadState = GAKU_PLUGIN_STATE_INCOMPATIBLE;
                     cand.plugin.failed = true;
                     cand.plugin.statusReason = dep.diagnostic;
+                    cand.plugin.statusReasonCode = dep.diagnosticCode;
                 }
                 diagnostics.push_back(cand.plugin.id + ": " + dep.diagnostic);
                 continue;
@@ -885,12 +901,25 @@ inline void ResolveAndSortPlugins(
             bool verValid = false;
             if (SatisfiesSemVerRange(target.plugin.version, range, verValid)) {
                 dep.satisfied = false;
-                dep.diagnostic = "Conflicts with " + target.plugin.id +
-                    (target.plugin.version.empty() ? std::string{} : " (" + target.plugin.version + ")");
+                if (target.plugin.version.empty()) {
+                    ManagerStrings::SetLocalizedReason(
+                        dep.diagnostic,
+                        dep.diagnosticCode,
+                        ManagerStrings::Key::StatusConflictsWithNoVersion,
+                        target.plugin.id);
+                } else {
+                    ManagerStrings::SetLocalizedReason(
+                        dep.diagnostic,
+                        dep.diagnosticCode,
+                        ManagerStrings::Key::StatusConflictsWith,
+                        target.plugin.id,
+                        target.plugin.version);
+                }
                 if (!cand.plugin.failed) {
                     cand.plugin.loadState = GAKU_PLUGIN_STATE_INCOMPATIBLE;
                     cand.plugin.failed = true;
                     cand.plugin.statusReason = dep.diagnostic;
+                    cand.plugin.statusReasonCode = dep.diagnosticCode;
                 }
                 diagnostics.push_back(cand.plugin.id + ": " + dep.diagnostic);
             } else {
@@ -908,6 +937,7 @@ inline void ResolveAndSortPlugins(
             if (!cand.enabled || cand.plugin.failed) continue;
 
             std::string firstError;
+            LocalizedReason firstErrorCode;
             for (auto& dep : cand.plugin.dependencies) {
                 if (dep.kind != GAKU_DEPENDENCY_REQUIRED) continue;
                 const auto found = idToIndex.find(dep.pluginId);
@@ -915,7 +945,11 @@ inline void ResolveAndSortPlugins(
                     dep.targetState = GAKU_PLUGIN_STATE_NOT_FOUND;
                     dep.actualVersion.clear();
                     dep.satisfied = false;
-                    dep.diagnostic = "Missing required dependency: " + dep.pluginId;
+                    ManagerStrings::SetLocalizedReason(
+                        dep.diagnostic,
+                        dep.diagnosticCode,
+                        ManagerStrings::Key::StatusMissingRequiredDep,
+                        dep.pluginId);
                 } else {
                     const auto& target = candidates[found->second];
                     dep.targetState = target.plugin.loadState;
@@ -923,29 +957,52 @@ inline void ResolveAndSortPlugins(
 
                     if (!target.enabled) {
                         dep.satisfied = false;
-                        dep.diagnostic = "Required dependency is disabled: " + dep.pluginId;
+                        ManagerStrings::SetLocalizedReason(
+                            dep.diagnostic,
+                            dep.diagnosticCode,
+                            ManagerStrings::Key::StatusRequiredDepDisabled,
+                            dep.pluginId);
                     } else if (target.plugin.failed) {
                         dep.satisfied = false;
-                        dep.diagnostic = "Required dependency failed: " + dep.pluginId;
+                        ManagerStrings::SetLocalizedReason(
+                            dep.diagnostic,
+                            dep.diagnosticCode,
+                            ManagerStrings::Key::StatusRequiredDepFailed,
+                            dep.pluginId);
                     } else {
                         SemVerRange range;
                         if (!ParseSemVerRange(dep.versionRange, range, /*bareIsMinimum=*/false)) {
                             dep.satisfied = false;
-                            dep.diagnostic = "Invalid version range '" + dep.versionRange + "' for " + dep.pluginId;
+                            ManagerStrings::SetLocalizedReason(
+                                dep.diagnostic,
+                                dep.diagnosticCode,
+                                ManagerStrings::Key::StatusInvalidVersionRange,
+                                dep.versionRange,
+                                dep.pluginId);
                         } else {
                             bool verValid = false;
                             if (!SatisfiesSemVerRange(target.plugin.version, range, verValid)) {
                                 dep.satisfied = false;
                                 if (!verValid) {
-                                    dep.diagnostic = "Required dependency " + dep.pluginId +
-                                        " has invalid version '" + target.plugin.version + "'";
+                                    ManagerStrings::SetLocalizedReason(
+                                        dep.diagnostic,
+                                        dep.diagnosticCode,
+                                        ManagerStrings::Key::StatusRequiredDepInvalidVersion,
+                                        dep.pluginId,
+                                        target.plugin.version);
                                 } else {
-                                    dep.diagnostic = "Requires " + dep.pluginId + " " + dep.versionRange +
-                                        " (found " + target.plugin.version + ")";
+                                    ManagerStrings::SetLocalizedReason(
+                                        dep.diagnostic,
+                                        dep.diagnosticCode,
+                                        ManagerStrings::Key::StatusRequiresDepVersion,
+                                        dep.pluginId,
+                                        dep.versionRange,
+                                        target.plugin.version);
                                 }
                             } else {
                                 dep.satisfied = true;
                                 dep.diagnostic.clear();
+                                dep.diagnosticCode = {};
                             }
                         }
                     }
@@ -953,6 +1010,7 @@ inline void ResolveAndSortPlugins(
 
                 if (!dep.satisfied && firstError.empty()) {
                     firstError = dep.diagnostic;
+                    firstErrorCode = dep.diagnosticCode;
                 }
             }
 
@@ -960,6 +1018,7 @@ inline void ResolveAndSortPlugins(
                 cand.plugin.loadState = GAKU_PLUGIN_STATE_DEPENDENCY_ERROR;
                 cand.plugin.failed = true;
                 cand.plugin.statusReason = firstError;
+                cand.plugin.statusReasonCode = firstErrorCode;
                 diagnostics.push_back(cand.plugin.id + ": " + firstError);
                 changed = true;
             }
@@ -1033,17 +1092,23 @@ inline void ResolveAndSortPlugins(
             auto& cand = candidates[i];
             cand.plugin.loadState = GAKU_PLUGIN_STATE_DEPENDENCY_ERROR;
             cand.plugin.failed = true;
-            cand.plugin.statusReason = "Circular required dependency";
+            ManagerStrings::SetLocalizedReason(
+                cand.plugin.statusReason,
+                cand.plugin.statusReasonCode,
+                ManagerStrings::Key::StatusCircularRequiredDep);
             for (auto& dep : cand.plugin.dependencies) {
                 if (dep.kind != GAKU_DEPENDENCY_REQUIRED) continue;
                 const auto found = idToIndex.find(dep.pluginId);
                 if (found != idToIndex.end() && inReqCycle[found->second]) {
                     dep.satisfied = false;
                     dep.targetState = GAKU_PLUGIN_STATE_DEPENDENCY_ERROR;
-                    dep.diagnostic = "Circular required dependency";
+                    ManagerStrings::SetLocalizedReason(
+                        dep.diagnostic,
+                        dep.diagnosticCode,
+                        ManagerStrings::Key::StatusCircularRequiredDep);
                 }
             }
-            diagnostics.push_back(cand.plugin.id + ": Circular required dependency");
+            diagnostics.push_back(cand.plugin.id + ": " + cand.plugin.statusReason);
             changed = true;
         }
 
@@ -1074,7 +1139,12 @@ inline void ResolveAndSortPlugins(
             SemVerRange range;
             if (!ParseSemVerRange(dep.versionRange, range, /*bareIsMinimum=*/false)) {
                 dep.satisfied = false;
-                dep.diagnostic = "Invalid optional version range '" + dep.versionRange + "' for " + dep.pluginId;
+                ManagerStrings::SetLocalizedReason(
+                    dep.diagnostic,
+                    dep.diagnosticCode,
+                    ManagerStrings::Key::StatusInvalidOptionalVersionRange,
+                    dep.versionRange,
+                    dep.pluginId);
                 diagnostics.push_back(cand.plugin.id + ": " + dep.diagnostic);
                 continue;
             }
@@ -1083,16 +1153,26 @@ inline void ResolveAndSortPlugins(
             if (!SatisfiesSemVerRange(target.plugin.version, range, verValid)) {
                 dep.satisfied = false;
                 if (!verValid) {
-                    dep.diagnostic = "Optional dependency " + dep.pluginId +
-                        " has invalid version '" + target.plugin.version + "'";
+                    ManagerStrings::SetLocalizedReason(
+                        dep.diagnostic,
+                        dep.diagnosticCode,
+                        ManagerStrings::Key::StatusOptionalDepInvalidVersion,
+                        dep.pluginId,
+                        target.plugin.version);
                 } else {
-                    dep.diagnostic = "Optional dependency " + dep.pluginId + " expects " +
-                        dep.versionRange + " (found " + target.plugin.version + ")";
+                    ManagerStrings::SetLocalizedReason(
+                        dep.diagnostic,
+                        dep.diagnosticCode,
+                        ManagerStrings::Key::StatusOptionalDepExpectsVersion,
+                        dep.pluginId,
+                        dep.versionRange,
+                        target.plugin.version);
                 }
                 diagnostics.push_back(cand.plugin.id + ": " + dep.diagnostic);
             } else {
                 dep.satisfied = true;
                 dep.diagnostic.clear();
+                dep.diagnosticCode = {};
             }
         }
     }
@@ -1152,7 +1232,10 @@ inline void ResolveAndSortPlugins(
             if (!isSurvivor[u]) continue;
             if (u == v) {
                 deps[d].cycleDegraded = true;
-                deps[d].diagnostic = "Optional self-dependency cycle degraded";
+                ManagerStrings::SetLocalizedReason(
+                    deps[d].diagnostic,
+                    deps[d].diagnosticCode,
+                    ManagerStrings::Key::StatusOptionalSelfCycleDegraded);
                 continue;
             }
             if (hasRequiredFrom[u] || hasOptionalFrom[u]) continue;
@@ -1235,8 +1318,16 @@ inline void ResolveAndSortPlugins(
         if (inDegree[dropped.to] > 0) --inDegree[dropped.to];
         auto& depInfo = candidates[dropped.to].plugin.dependencies[dropped.depIdx];
         depInfo.cycleDegraded = true;
-        if (!depInfo.diagnostic.empty()) depInfo.diagnostic += "; ";
-        depInfo.diagnostic += "Optional ordering degraded due to dependency cycle";
+        if (depInfo.diagnostic.empty()) {
+            ManagerStrings::SetLocalizedReason(
+                depInfo.diagnostic,
+                depInfo.diagnosticCode,
+                ManagerStrings::Key::StatusOptionalCycleDegraded);
+        } else {
+            depInfo.diagnostic += "; ";
+            depInfo.diagnostic += ManagerStrings::Text(ManagerStrings::Key::StatusOptionalCycleDegraded);
+            depInfo.diagnosticCode = {};
+        }
         diagnostics.push_back(candidates[dropped.to].plugin.id + ": optional edge from " +
             candidates[dropped.from].plugin.id + " degraded due to cycle");
     }

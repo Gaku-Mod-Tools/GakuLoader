@@ -58,10 +58,30 @@ int wmain(int argc, wchar_t** argv) {
     for (const auto& [language, tag] : choices) {
         assert(LanguageSettings::Save(config, language));
         CheckValue(language); // a previously obtained service sees changes immediately
-        if (language == GAKU_LANGUAGE_SIMPLIFIED_CHINESE) {
-            assert(std::strcmp(Text(Key::Activated), "正在激活") == 0);
+        if (language == GAKU_LANGUAGE_ENGLISH) {
+            assert(std::strcmp(Text(Key::PluginList), "Plugin list") == 0);
+            assert(std::strcmp(Text(Key::Scale), "UI scale") == 0);
+            assert(std::strcmp(Text(Key::Details), "Plugin details") == 0);
+            assert(std::strcmp(Text(Key::SelectPluginHint), "Select a plugin") == 0);
+            assert(std::strcmp(Text(Key::OriginalAuthor), "Original author") == 0);
+            assert(std::strcmp(Text(Key::MinLoaderVersion), "Min loader") == 0);
+            assert(std::strcmp(Text(Key::SystemPlugins), "System plugins") == 0);
+            assert(std::string(Text(Key::SaveFailed)).find("gakuloader.ini") != std::string::npos);
+        } else if (language == GAKU_LANGUAGE_SIMPLIFIED_CHINESE) {
+            assert(std::strcmp(Text(Key::Activated), "已激活") == 0);
             assert(std::strcmp(Text(Key::Ready), "已就绪") == 0);
+            assert(std::strcmp(Text(Key::SelectPluginHint), "选择插件") == 0);
+        } else if (language == GAKU_LANGUAGE_TRADITIONAL_CHINESE) {
+            assert(std::strcmp(Text(Key::SelectPluginHint), "選擇外掛") == 0);
+        } else if (language == GAKU_LANGUAGE_JAPANESE) {
+            assert(std::strcmp(Text(Key::SelectPluginHint), "プラグインを選択") == 0);
         }
+        LocalizedReason reason{};
+        std::string reasonText;
+        SetLocalizedReason(reasonText, reason, Key::StatusRequiresGakuLoader, "2.0.0", "1.1.0");
+        assert(reasonText.find("2.0.0") != std::string::npos && reasonText.find("1.1.0") != std::string::npos);
+        assert(ResolveReason("fallback", reason) == reasonText);
+        assert(ResolveReason("fallback", LocalizedReason{}) == "fallback");
         assert(ReadConfigValue(config, L"appearance", L"language") == tag);
         assert(ReadConfigFlag(config, L"host", L"console", false));
         assert(!ReadConfigFlag(config, L"diagnostics", L"trace", true));

@@ -119,7 +119,7 @@ json Backend::SnapshotJson(const DesktopHostSnapshot& snapshot) const {
                 {"actualVersion", dep.actualVersion},
                 {"satisfied", dep.satisfied},
                 {"cycleDegraded", dep.cycleDegraded},
-                {"diagnostic", dep.diagnostic}
+                {"diagnostic", ManagerStrings::ResolveReason(dep.diagnostic, dep.diagnosticCode)}
             });
         }
         plugins.push_back(json{
@@ -131,7 +131,7 @@ json Backend::SnapshotJson(const DesktopHostSnapshot& snapshot) const {
             {"failed", plugin.failed},
             {"hasPanel", plugin.hasPanel},
             {"loadState", plugin.loadState},
-            {"statusReason", plugin.statusReason},
+            {"statusReason", ManagerStrings::ResolveReason(plugin.statusReason, plugin.statusReasonCode)},
             {"dllFilename", plugin.dllFilename},
             {"hasMetadata", plugin.hasMetadata},
             {"subVersion", plugin.subVersion},

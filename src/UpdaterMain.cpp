@@ -6,6 +6,7 @@
 //
 // See LICENSE and LICENSES/GakuLoader-Plugin-Exception.txt.
 
+#include "LanguageSettings.hpp"
 #include "UpdateCrypto.hpp"
 #include "UpdateStaging.hpp"
 
@@ -227,9 +228,15 @@ int WINAPI wWinMain(HINSTANCE, HINSTANCE, PWSTR, int) {
     CloseLog();
 
     if (!ok && !silent) {
-        MessageBoxW(nullptr,
+        GakuLoader::LanguageSettings::Load(localRoot / L"Configs" / L"gakuloader.ini");
+        static const wchar_t* const kRollbackMessages[4] = {
             L"GakuLoader update failed and was rolled back. See GakuLoader\\Logs\\updater.log for details.",
-            L"GakuUpdater", MB_OK | MB_ICONERROR);
+            L"GakuLoader 更新失败，已回滚。详情请查看 GakuLoader\\Logs\\updater.log。",
+            L"GakuLoader 更新失敗，已復原。詳情請查看 GakuLoader\\Logs\\updater.log。",
+            L"GakuLoader の更新に失敗したためロールバックしました。詳細は GakuLoader\\Logs\\updater.log を確認してください。"
+        };
+        const uint32_t lang = GakuLoader::LanguageSettings::Current();
+        MessageBoxW(nullptr, kRollbackMessages[lang < 4 ? lang : 0], L"GakuUpdater", MB_OK | MB_ICONERROR);
     }
 
     return ok ? 0 : 1;

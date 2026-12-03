@@ -283,13 +283,13 @@ inline void SetupAppleTheme(ImGuiStyle& style, bool dark) {
     colors[ImGuiCol_PlotHistogram]         = accent;
     colors[ImGuiCol_PlotHistogramHovered]  = colors[ImGuiCol_PlotLinesHovered];
 
-    style.WindowRounding    = 12.0f;
-    style.ChildRounding     = 10.0f;
-    style.FrameRounding     = 7.0f;
-    style.PopupRounding     = 12.0f;
-    style.ScrollbarRounding = 9.0f;
-    style.GrabRounding      = 7.0f;
-    style.TabRounding       = 7.0f;
+    style.WindowRounding    = 6.0f;
+    style.ChildRounding     = 4.0f;
+    style.FrameRounding     = 4.0f;
+    style.PopupRounding     = 6.0f;
+    style.ScrollbarRounding = 4.0f;
+    style.GrabRounding      = 4.0f;
+    style.TabRounding       = 4.0f;
     style.WindowBorderSize  = 1.0f;
     style.ChildBorderSize   = 1.0f;
     style.FrameBorderSize   = 0.0f;

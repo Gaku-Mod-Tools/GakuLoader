@@ -23,6 +23,7 @@
 #include "PluginPaths.hpp"
 #include "PluginMetadata.hpp"
 #include "LanguageSettings.hpp"
+#include "ManagerStrings.hpp"
 #include <minhook.h>
 #include <dxgi1_2.h>
 #include <d3d11.h>
@@ -455,12 +456,15 @@ void SyncPluginRegistry() {
             CopyFixedString(entry.name, plugin.name);
             CopyFixedString(entry.version, plugin.version);
             CopyFixedString(entry.subVersion, plugin.subVersion);
-            CopyFixedString(entry.statusReason, plugin.statusReason);
+            CopyFixedString(entry.statusReason,
+                ManagerStrings::ResolveReason(plugin.statusReason, plugin.statusReasonCode));
         } else {
             const bool cfgEnabled = ReadConfigFlag(g_configPath, L"plugins", filenameW.c_str(), true);
             entry.state = cfgEnabled ? GAKU_PLUGIN_STATE_FAILED : GAKU_PLUGIN_STATE_DISABLED;
             CopyFixedString(entry.statusReason,
-                cfgEnabled ? "Failed to load or rejected during discovery" : "Disabled in gakuloader.ini");
+                ManagerStrings::Text(cfgEnabled
+                    ? ManagerStrings::Key::StatusDiscoveryFailed
+                    : ManagerStrings::Key::StatusDisabledInConfig));
         }
         fileEntries.push_back(entry);
     }
@@ -471,7 +475,7 @@ void SyncPluginRegistry() {
         entry.state = GAKU_PLUGIN_STATE_NOT_FOUND;
         entry.flags = GAKU_PLUGIN_FILE_FLAG_AUXILIARY;
         CopyFixedString(entry.dllFilename, narrowPathUtf8(auxW));
-        CopyFixedString(entry.statusReason, "Auxiliary DLL");
+        CopyFixedString(entry.statusReason, ManagerStrings::Text(ManagerStrings::Key::StatusAuxiliaryDll));
         fileEntries.push_back(entry);
     }
 
@@ -503,7 +507,8 @@ void PublishDesktopHostSnapshot() {
         panel.isSystemPlugin = plugin.isSystemPlugin;
         panel.loadState = plugin.loadState;
         panel.dllFilename = plugin.dllFilename;
-        panel.statusReason = plugin.statusReason;
+        panel.statusReason = ManagerStrings::ResolveReason(plugin.statusReason, plugin.statusReasonCode);
+        panel.statusReasonCode = plugin.statusReasonCode;
         panel.hasMetadata = plugin.hasMetadata;
         panel.originalAuthor = plugin.originalAuthor;
         panel.maintainers = plugin.maintainers;
@@ -2240,8 +2245,13 @@ void ActivatePlugins() {
                 requiredDepsActive = false;
                 dep.satisfied = false;
                 dep.targetState = found == g_plugins.end() ? GAKU_PLUGIN_STATE_NOT_FOUND : found->loadState;
-                dep.diagnostic = "Required dependency failed activation: " + dep.pluginId;
+                ManagerStrings::SetLocalizedReason(
+                    dep.diagnostic,
+                    dep.diagnosticCode,
+                    ManagerStrings::Key::StatusRequiredDepActivationFailed,
+                    dep.pluginId);
                 plugin.statusReason = dep.diagnostic;
+                plugin.statusReasonCode = dep.diagnosticCode;
                 break;
             }
         }
@@ -2275,7 +2285,11 @@ void ActivatePlugins() {
             plugin.failed = true;
             plugin.activated = false;
             plugin.loadState = GAKU_PLUGIN_STATE_FAILED;
-            plugin.statusReason = "activate() failed (status=" + std::to_string(activated) + ")";
+            ManagerStrings::SetLocalizedReason(
+                plugin.statusReason,
+                plugin.statusReasonCode,
+                ManagerStrings::Key::StatusActivateFailed,
+                std::to_string(activated));
             RetireOwner(static_cast<PluginOwner*>(plugin.owner));
             HostLogError("Plugin %s activation failed (status=%d); other plugins continue", plugin.name.c_str(), activated);
         } else {
@@ -2340,7 +2354,10 @@ void NotifyRuntimeReady() {
         } catch (...) {
             plugin.failed = true;
             plugin.loadState = GAKU_PLUGIN_STATE_FAILED;
-            plugin.statusReason = "onRuntimeReady threw across ABI";
+            ManagerStrings::SetLocalizedReason(
+                plugin.statusReason,
+                plugin.statusReasonCode,
+                ManagerStrings::Key::StatusOnRuntimeReadyThrew);
             SyncPluginRegistry();
             PublishDesktopHostSnapshot();
             RetireOwner(static_cast<PluginOwner*>(plugin.owner));
@@ -2405,7 +2422,10 @@ void TickFrame(float deltaTime) {
         catch (...) {
             plugin.failed = true;
             plugin.loadState = GAKU_PLUGIN_STATE_FAILED;
-            plugin.statusReason = "onTick threw across ABI";
+            ManagerStrings::SetLocalizedReason(
+                plugin.statusReason,
+                plugin.statusReasonCode,
+                ManagerStrings::Key::StatusOnTickThrew);
             SyncPluginRegistry();
             PublishDesktopHostSnapshot();
             RetireOwner(static_cast<PluginOwner*>(plugin.owner));
@@ -2430,7 +2450,10 @@ void TickActor(void* activeActor, float deltaTime) {
         catch (...) {
             plugin.failed = true;
             plugin.loadState = GAKU_PLUGIN_STATE_FAILED;
-            plugin.statusReason = "onActorTick threw across ABI";
+            ManagerStrings::SetLocalizedReason(
+                plugin.statusReason,
+                plugin.statusReasonCode,
+                ManagerStrings::Key::StatusOnActorTickThrew);
             SyncPluginRegistry();
             PublishDesktopHostSnapshot();
             RetireOwner(static_cast<PluginOwner*>(plugin.owner));
@@ -2483,7 +2506,10 @@ void DispatchDesktopPanel(const char* pluginId) {
         catch (...) {
             plugin.failed = true;
             plugin.loadState = GAKU_PLUGIN_STATE_FAILED;
-            plugin.statusReason = "onDesktopUi threw across ABI";
+            ManagerStrings::SetLocalizedReason(
+                plugin.statusReason,
+                plugin.statusReasonCode,
+                ManagerStrings::Key::StatusOnDesktopUiThrew);
             SyncPluginRegistry();
             PublishDesktopHostSnapshot();
             RetireOwner(static_cast<PluginOwner*>(plugin.owner));

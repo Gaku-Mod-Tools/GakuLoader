@@ -19,6 +19,14 @@
 
 namespace GakuLoader {
 
+struct LocalizedReason {
+    uint32_t key{0}; // 0 = raw string fallback; non-zero = ManagerStrings::Key index
+    std::string arg0;
+    std::string arg1;
+    std::string arg2;
+    bool IsSet() const { return key != 0; }
+};
+
 struct DesktopDependencyInfo {
     uint32_t kind{0};
     std::string pluginId;
@@ -29,6 +37,7 @@ struct DesktopDependencyInfo {
     bool satisfied{true};
     bool cycleDegraded{false};
     std::string diagnostic;
+    LocalizedReason diagnosticCode;
 };
 
 struct LoadedPlugin {
@@ -60,6 +69,7 @@ struct LoadedPlugin {
     std::string minLoaderVersion;
     std::vector<DesktopDependencyInfo> dependencies;
     std::vector<std::string> auxiliaryDlls;
+    LocalizedReason statusReasonCode;
 };
 
 // Roots only. Plugin DLLs are not touched until ActivatePlugins().
@@ -116,6 +126,7 @@ struct DesktopPluginPanel {
     std::string license;
     std::string minLoaderVersion;
     std::vector<DesktopDependencyInfo> dependencies;
+    LocalizedReason statusReasonCode;
 };
 struct DesktopHostSnapshot {
     std::vector<DesktopPluginPanel> plugins;

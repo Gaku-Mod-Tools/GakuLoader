@@ -370,6 +370,11 @@ void GraphChecks() {
             const auto& p = FindById(list, id);
             assert(p.failed && p.loadState == GAKU_PLUGIN_STATE_DEPENDENCY_ERROR);
             assert(p.statusReason == "Circular required dependency");
+            assert(p.statusReasonCode.IsSet());
+            GakuLoader::LanguageSettings::g_language.store(GAKU_LANGUAGE_SIMPLIFIED_CHINESE, std::memory_order_release);
+            assert(GakuLoader::ManagerStrings::ResolveReason(p.statusReason, p.statusReasonCode) ==
+                GakuLoader::ManagerStrings::Text(GakuLoader::ManagerStrings::Key::StatusCircularRequiredDep));
+            GakuLoader::LanguageSettings::g_language.store(GAKU_LANGUAGE_ENGLISH, std::memory_order_release);
         }
     }
 
