@@ -411,6 +411,8 @@ void SyncPluginRegistry() {
         summary.structSize = sizeof(GakuPluginSummaryV1);
         summary.state = static_cast<GakuPluginLoadState>(plugin.loadState);
         summary.hasMetadata = plugin.hasMetadata ? 1u : 0u;
+        summary.hasRevision = plugin.hasRevision ? 1u : 0u;
+        summary.revision = plugin.hasRevision ? plugin.revision : 0u;
         CopyFixedString(summary.id, plugin.id);
         CopyFixedString(summary.name, plugin.name);
         CopyFixedString(summary.version, plugin.version);
@@ -458,6 +460,8 @@ void SyncPluginRegistry() {
             CopyFixedString(entry.subVersion, plugin.subVersion);
             CopyFixedString(entry.statusReason,
                 ManagerStrings::ResolveReason(plugin.statusReason, plugin.statusReasonCode));
+            entry.hasRevision = plugin.hasRevision ? 1u : 0u;
+            entry.revision = plugin.hasRevision ? plugin.revision : 0u;
         } else {
             const bool cfgEnabled = ReadConfigFlag(g_configPath, L"plugins", filenameW.c_str(), true);
             entry.state = cfgEnabled ? GAKU_PLUGIN_STATE_FAILED : GAKU_PLUGIN_STATE_DISABLED;
@@ -1291,10 +1295,12 @@ GakuStatus GetHostInfo(uint32_t outputSize, GakuHostInfoV1* output) {
 }
 GakuStatus FindPlugin(const char* pluginId, uint32_t outputSize, GakuPluginSummaryV1* output) {
     if (!pluginId || !pluginId[0] || !output) return GAKU_E_INVALID_ARGUMENT;
-    if (outputSize < sizeof(GakuPluginSummaryV1)) return GAKU_E_SIZE;
+    if (outputSize < GAKU_PLUGINS_SUMMARY_V1_BASE_SIZE) return GAKU_E_SIZE;
+    const size_t copySize = (outputSize >= sizeof(GakuPluginSummaryV1))
+        ? sizeof(GakuPluginSummaryV1)
+        : GAKU_PLUGINS_SUMMARY_V1_BASE_SIZE;
     GakuPluginSummaryV1 summary{};
     summary.abiVersion = GAKU_PLUGINS_SERVICE_VERSION;
-    summary.structSize = sizeof(GakuPluginSummaryV1);
     summary.state = GAKU_PLUGIN_STATE_NOT_FOUND;
     {
         std::lock_guard<std::mutex> lock(g_pluginRegistryMutex);
@@ -1305,19 +1311,24 @@ GakuStatus FindPlugin(const char* pluginId, uint32_t outputSize, GakuPluginSumma
             }
         }
     }
-    std::memcpy(output, &summary, sizeof(summary));
+    summary.structSize = static_cast<uint32_t>(copySize);
+    std::memcpy(output, &summary, copySize);
     return GAKU_OK;
 }
 GakuStatus GetPluginAt(uint32_t index, uint32_t outputSize, GakuPluginSummaryV1* output) {
     if (!output) return GAKU_E_INVALID_ARGUMENT;
-    if (outputSize < sizeof(GakuPluginSummaryV1)) return GAKU_E_SIZE;
+    if (outputSize < GAKU_PLUGINS_SUMMARY_V1_BASE_SIZE) return GAKU_E_SIZE;
+    const size_t copySize = (outputSize >= sizeof(GakuPluginSummaryV1))
+        ? sizeof(GakuPluginSummaryV1)
+        : GAKU_PLUGINS_SUMMARY_V1_BASE_SIZE;
     GakuPluginSummaryV1 summary{};
     {
         std::lock_guard<std::mutex> lock(g_pluginRegistryMutex);
         if (index >= g_pluginRegistry.size()) return GAKU_E_INVALID_ARGUMENT;
         summary = g_pluginRegistry[index];
     }
-    std::memcpy(output, &summary, sizeof(summary));
+    summary.structSize = static_cast<uint32_t>(copySize);
+    std::memcpy(output, &summary, copySize);
     return GAKU_OK;
 }
 std::string NarrowPathLocal(const std::wstring& wide) {
@@ -1401,7 +1412,10 @@ GakuStatus MgmtGetPluginFileCount(uint32_t* outCount) {
 }
 GakuStatus MgmtGetPluginFileAt(uint32_t index, uint32_t outputSize, GakuPluginFileEntryV1* output) {
     if (!output) return GAKU_E_INVALID_ARGUMENT;
-    if (outputSize < sizeof(GakuPluginFileEntryV1)) return GAKU_E_SIZE;
+    if (outputSize < GAKU_PLUGIN_FILE_ENTRY_V1_BASE_SIZE) return GAKU_E_SIZE;
+    const size_t copySize = (outputSize >= sizeof(GakuPluginFileEntryV1))
+        ? sizeof(GakuPluginFileEntryV1)
+        : GAKU_PLUGIN_FILE_ENTRY_V1_BASE_SIZE;
     GakuPluginFileEntryV1 entry{};
     {
         std::lock_guard<std::mutex> lock(g_pluginRegistryMutex);
@@ -1416,7 +1430,8 @@ GakuStatus MgmtGetPluginFileAt(uint32_t index, uint32_t outputSize, GakuPluginFi
             entry.flags &= ~GAKU_PLUGIN_FILE_FLAG_CONFIGURED_ENABLED;
         }
     }
-    std::memcpy(output, &entry, sizeof(entry));
+    entry.structSize = static_cast<uint32_t>(copySize);
+    std::memcpy(output, &entry, copySize);
     return GAKU_OK;
 }
 GakuStatus MgmtSetPluginEnabled(const char* dllFilename, uint32_t enabled) {

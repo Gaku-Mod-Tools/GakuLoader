@@ -96,6 +96,8 @@ GakuStatus FillMetadata(GakuPluginMetadataV1* output) {
     output->license = "MIT";
     output->auxiliaryDllCount = 1u;
     output->auxiliaryDlls = kAuxiliaryDlls;
+    output->hasRevision = 1u;
+    output->revision = 0u;
     return GAKU_OK;
 }
 
@@ -147,11 +149,55 @@ GakuStatus Activate(const GakuHostApi* host, void** state) {
 
     GakuPluginSummaryV1 baseSummary{};
     if (plugins.findPlugin("meta.base", sizeof(baseSummary), &baseSummary) != GAKU_OK ||
+        baseSummary.structSize != sizeof(GakuPluginSummaryV1) ||
         baseSummary.state != GAKU_PLUGIN_STATE_ACTIVATED ||
         baseSummary.hasMetadata != 1u ||
+        baseSummary.hasRevision != 1u ||
+        baseSummary.revision != 0u ||
         std::strcmp(baseSummary.id, "meta.base") != 0 ||
         std::strcmp(baseSummary.version, "0.2.1") != 0 ||
         std::strcmp(baseSummary.subVersion, "build.42") != 0) {
+        return GAKU_E_INTERNAL;
+    }
+
+    // Old-caller base-size buffer negotiation with canary guard against OOB writes.
+    struct GuardedBaseSummary {
+        unsigned char bytes[GAKU_PLUGINS_SUMMARY_V1_BASE_SIZE];
+        uint32_t canary;
+    };
+    static_assert(sizeof(GuardedBaseSummary) == GAKU_PLUGINS_SUMMARY_V1_BASE_SIZE + 4u);
+    GuardedBaseSummary oldBase{};
+    oldBase.canary = 0xDEADBEEFu;
+    if (plugins.findPlugin("meta.base", GAKU_PLUGINS_SUMMARY_V1_BASE_SIZE - 1u,
+            reinterpret_cast<GakuPluginSummaryV1*>(oldBase.bytes)) != GAKU_E_SIZE ||
+        oldBase.canary != 0xDEADBEEFu) {
+        return GAKU_E_INTERNAL;
+    }
+    if (plugins.findPlugin("meta.base", GAKU_PLUGINS_SUMMARY_V1_BASE_SIZE,
+            reinterpret_cast<GakuPluginSummaryV1*>(oldBase.bytes)) != GAKU_OK ||
+        oldBase.canary != 0xDEADBEEFu) {
+        return GAKU_E_INTERNAL;
+    }
+    GakuPluginSummaryV1 oldSummaryView{};
+    std::memcpy(&oldSummaryView, oldBase.bytes, GAKU_PLUGINS_SUMMARY_V1_BASE_SIZE);
+    if (oldSummaryView.structSize != GAKU_PLUGINS_SUMMARY_V1_BASE_SIZE ||
+        std::strcmp(oldSummaryView.id, "meta.base") != 0 ||
+        std::strcmp(oldSummaryView.subVersion, "build.42") != 0) {
+        return GAKU_E_INTERNAL;
+    }
+
+    GuardedBaseSummary oldIndexed{};
+    oldIndexed.canary = 0xCAFEBABEu;
+    if (plugins.getPluginAt(0u, GAKU_PLUGINS_SUMMARY_V1_BASE_SIZE - 1u,
+            reinterpret_cast<GakuPluginSummaryV1*>(oldIndexed.bytes)) != GAKU_E_SIZE ||
+        plugins.getPluginAt(0u, GAKU_PLUGINS_SUMMARY_V1_BASE_SIZE,
+            reinterpret_cast<GakuPluginSummaryV1*>(oldIndexed.bytes)) != GAKU_OK ||
+        oldIndexed.canary != 0xCAFEBABEu) {
+        return GAKU_E_INTERNAL;
+    }
+    GakuPluginSummaryV1 oldIndexedView{};
+    std::memcpy(&oldIndexedView, oldIndexed.bytes, GAKU_PLUGINS_SUMMARY_V1_BASE_SIZE);
+    if (oldIndexedView.structSize != GAKU_PLUGINS_SUMMARY_V1_BASE_SIZE) {
         return GAKU_E_INTERNAL;
     }
 
@@ -229,6 +275,7 @@ GakuStatus Activate(const GakuHostApi* host, void** state) {
 }
 
 GakuStatus FillMetadata(GakuPluginMetadataV1* output) {
+    output->structSize = GAKU_METADATA_V1_BASE_SIZE;
     output->dependencyCount = 1u;
     output->dependencies = kDependencies;
     return GAKU_OK;
@@ -253,6 +300,8 @@ GakuStatus Activate(const GakuHostApi* host, void** state) {
 GakuStatus FillMetadata(GakuPluginMetadataV1* output) {
     output->dependencyCount = 1u;
     output->dependencies = kDependencies;
+    output->hasRevision = 1u;
+    output->revision = 3u;
     return GAKU_OK;
 }
 
@@ -338,13 +387,17 @@ extern "C" GAKU_PLUGIN_EXPORT GakuStatus GakuPlugin_QueryMetadata(
     uint32_t requestedAbi, uint32_t outputSize, GakuPluginMetadataV1* output) {
     if (requestedAbi != GAKU_METADATA_ABI_VERSION) return GAKU_E_VERSION;
     if (!output) return GAKU_E_INVALID_ARGUMENT;
-    if (outputSize < sizeof(*output)) return GAKU_E_SIZE;
+    if (outputSize < GAKU_METADATA_V1_BASE_SIZE) return GAKU_E_SIZE;
     GakuPluginMetadataV1 value{};
     value.abiVersion = GAKU_METADATA_ABI_VERSION;
     value.structSize = sizeof(value);
     const GakuStatus status = FillMetadata(&value);
     if (status != GAKU_OK) return status;
-    *output = value;
+    const uint32_t copySize = (outputSize >= sizeof(value))
+        ? static_cast<uint32_t>(sizeof(value))
+        : GAKU_METADATA_V1_BASE_SIZE;
+    if (value.structSize > copySize) value.structSize = copySize;
+    std::memcpy(output, &value, value.structSize);
     return GAKU_OK;
 }
 

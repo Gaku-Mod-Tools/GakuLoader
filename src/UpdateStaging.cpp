@@ -166,11 +166,25 @@ bool IsAllowedGameRootPath(std::string_view rel) {
     return StartsWithAsciiIgnoreCase(rel, "LICENSES/") || StartsWithAsciiIgnoreCase(rel, "deps/");
 }
 
-bool IsAllowedLocalRootTarget(std::string_view kind, std::string_view rel, bool isWriteReceipt) {
-    if (isWriteReceipt) {
-        return StartsWithAsciiIgnoreCase(rel, "PluginData/gaku.market/receipts/") &&
-               rel.size() > std::string_view("PluginData/gaku.market/receipts/.json").size() &&
-               IEqualsAscii(rel.substr(rel.size() - 5), ".json");
+enum class LocalRootScope {
+    GeneralFileOp,
+    Receipt,
+    Manifest,
+};
+
+bool IsJsonUnderPrefix(std::string_view rel, std::string_view prefix) {
+    if (!StartsWithAsciiIgnoreCase(rel, prefix)) return false;
+    if (rel.size() <= prefix.size() + 5) return false;
+    if (!IEqualsAscii(rel.substr(rel.size() - 5), ".json")) return false;
+    return rel.substr(prefix.size()).find('/') == std::string_view::npos;
+}
+
+bool IsAllowedLocalRootTarget(std::string_view kind, std::string_view rel, LocalRootScope scope) {
+    if (scope == LocalRootScope::Receipt) {
+        return IsJsonUnderPrefix(rel, "PluginData/gaku.market/receipts/");
+    }
+    if (scope == LocalRootScope::Manifest) {
+        return IsJsonUnderPrefix(rel, "PluginData/gaku.market/manifests/");
     }
     return kind == "loader" && IEqualsAscii(rel, "tools/GakuUpdater.exe");
 }
@@ -214,7 +228,7 @@ bool ResolveTargetPath(
         return AssertSafeDestinationChain(outRoot, outTarget, outError);
     }
     if (targetRoot == "local-root") {
-        if (!IsAllowedLocalRootTarget(opKind, norm, false)) {
+        if (!IsAllowedLocalRootTarget(opKind, norm, LocalRootScope::GeneralFileOp)) {
             outError = "Target path is not on local-root allowlist: " + norm;
             return false;
         }
@@ -336,7 +350,7 @@ bool ParseOperation(const json& item, StagingOperation& op, std::string& outErro
         outError = "Invalid packageId";
         return false;
     }
-    if (op.kind != "plugin" && op.kind != "system-plugin" && op.kind != "loader") {
+    if (op.kind != "plugin" && op.kind != "system-plugin" && op.kind != "component" && op.kind != "loader") {
         outError = "Unsupported operation kind: " + op.kind;
         return false;
     }
@@ -387,6 +401,20 @@ bool ParseOperation(const json& item, StagingOperation& op, std::string& outErro
 
     op.receiptTargetRelPath = item.value("receiptTargetRelPath", "");
     op.receiptPayloadRelPath = item.value("receiptPayloadRelPath", "");
+    if (item.contains("manifestTargetRelPath")) {
+        if (!item["manifestTargetRelPath"].is_string()) {
+            outError = "manifestTargetRelPath must be a string";
+            return false;
+        }
+        op.manifestTargetRelPath = item["manifestTargetRelPath"].get<std::string>();
+    }
+    if (item.contains("manifestPayloadRelPath")) {
+        if (!item["manifestPayloadRelPath"].is_string()) {
+            outError = "manifestPayloadRelPath must be a string";
+            return false;
+        }
+        op.manifestPayloadRelPath = item["manifestPayloadRelPath"].get<std::string>();
+    }
 
     if (item.contains("iniPluginEnable") && item["iniPluginEnable"].is_object()) {
         const auto& ini = item["iniPluginEnable"];
@@ -398,6 +426,25 @@ bool ParseOperation(const json& item, StagingOperation& op, std::string& outErro
             return false;
         }
         op.iniPluginEnable = std::move(iniOp);
+    }
+
+    if (item.contains("iniPluginCleanup")) {
+        if (!item["iniPluginCleanup"].is_array()) {
+            outError = "iniPluginCleanup must be an array";
+            return false;
+        }
+        for (const auto& entry : item["iniPluginCleanup"]) {
+            if (!entry.is_string()) {
+                outError = "iniPluginCleanup entry must be a string";
+                return false;
+            }
+            std::string dllName = entry.get<std::string>();
+            if (!IsValidDllFilenameOnly(dllName)) {
+                outError = "Invalid iniPluginCleanup dllFilename";
+                return false;
+            }
+            op.iniPluginCleanup.push_back(std::move(dllName));
+        }
     }
 
     if (item.contains("signature") && item["signature"].is_object()) {
@@ -430,7 +477,7 @@ struct IniPrevState {
 
 void RollbackTransaction(
     const std::vector<BackupRecord>& backups,
-    const IniPrevState& iniPrev) {
+    const std::vector<IniPrevState>& iniChanges) {
     std::error_code ec;
     for (auto it = backups.rbegin(); it != backups.rend(); ++it) {
         if (it->existedBefore) {
@@ -440,10 +487,11 @@ void RollbackTransaction(
             std::filesystem::remove(it->destPath, ec);
         }
     }
-    if (iniPrev.modified) {
-        WritePrivateProfileStringW(L"plugins", iniPrev.dllFilename.c_str(),
-            iniPrev.hadValue ? iniPrev.previousValue.c_str() : nullptr,
-            iniPrev.iniPath.c_str());
+    for (auto it = iniChanges.rbegin(); it != iniChanges.rend(); ++it) {
+        if (!it->modified) continue;
+        WritePrivateProfileStringW(L"plugins", it->dllFilename.c_str(),
+            it->hadValue ? it->previousValue.c_str() : nullptr,
+            it->iniPath.c_str());
     }
 }
 
@@ -622,7 +670,7 @@ TransactionResult ExecuteTransaction(
         }
         normReceipt = op.receiptTargetRelPath;
         std::replace(normReceipt.begin(), normReceipt.end(), '\\', '/');
-        if (!IsAllowedLocalRootTarget(op.kind, normReceipt, true)) {
+        if (!IsAllowedLocalRootTarget(op.kind, normReceipt, LocalRootScope::Receipt)) {
             res.error = "Receipt target path outside receipts directory: " + normReceipt;
             return res;
         }
@@ -650,6 +698,48 @@ TransactionResult ExecuteTransaction(
                 return res;
             }
             receiptSrc = src;
+        }
+    }
+
+    // Optional cached manifest target (install/update copies staged manifest; uninstall deletes it).
+    std::optional<std::filesystem::path> manifestDst;
+    std::optional<std::filesystem::path> manifestSrc;
+    if (!op.manifestTargetRelPath.empty()) {
+        std::string normManifest, err;
+        if (!ValidateSafeRelativePath(op.manifestTargetRelPath, err)) {
+            res.error = "Invalid manifestTargetRelPath: " + err;
+            return res;
+        }
+        normManifest = op.manifestTargetRelPath;
+        std::replace(normManifest.begin(), normManifest.end(), '\\', '/');
+        if (!IsAllowedLocalRootTarget(op.kind, normManifest, LocalRootScope::Manifest)) {
+            res.error = "Manifest target path outside manifests directory: " + normManifest;
+            return res;
+        }
+        const auto dst = localRoot / WidenUtf8Local(normManifest);
+        if (!AssertSafeDestinationChain(localRoot, dst, err)) {
+            res.error = err;
+            return res;
+        }
+        manifestDst = dst;
+        if (!op.manifestPayloadRelPath.empty()) {
+            if (!ValidateSafeRelativePath(op.manifestPayloadRelPath, err)) {
+                res.error = "Invalid manifestPayloadRelPath: " + err;
+                return res;
+            }
+            std::string srcRel = op.manifestPayloadRelPath;
+            std::replace(srcRel.begin(), srcRel.end(), '\\', '/');
+            const auto src = txPayloadDir / WidenUtf8Local(srcRel);
+            if (!AssertSafeDestinationChain(txPayloadDir, src, err)) {
+                res.error = err;
+                return res;
+            }
+            std::error_code mec;
+            if (!std::filesystem::is_regular_file(src, mec) || IsReparsePoint(src)) {
+                res.error = "Missing staged manifest file";
+                return res;
+            }
+            manifestSrc = src;
         }
     }
 
@@ -707,10 +797,16 @@ TransactionResult ExecuteTransaction(
             return res;
         }
     }
+    if (manifestDst.has_value()) {
+        if (!recordAndBackup(*manifestDst, false)) {
+            std::filesystem::remove_all(backupDir, ec);
+            return res;
+        }
+    }
 
-    IniPrevState iniPrev;
+    std::vector<IniPrevState> iniChanges;
     auto rollback = [&]() {
-        RollbackTransaction(backups, iniPrev);
+        RollbackTransaction(backups, iniChanges);
         res.rolledBack = true;
         std::error_code rbec;
         std::filesystem::remove_all(backupDir, rbec);
@@ -742,28 +838,17 @@ TransactionResult ExecuteTransaction(
         }
     }
 
-    if (receiptDst.has_value()) {
-        if (receiptSrc.has_value()) {
-            std::string copyErr;
-            if (!CopyFileAtomicReplace(*receiptSrc, *receiptDst, false, copyErr)) {
-                res.error = copyErr;
-                rollback();
-                return res;
-            }
-        } else if (op.action == "uninstall" && std::filesystem::exists(*receiptDst, ec)) {
-            std::filesystem::remove(*receiptDst, ec);
-        }
-    }
-
     if (op.iniPluginEnable.has_value()) {
         const auto configsDir = localRoot / L"Configs";
         std::filesystem::create_directories(configsDir, ec);
+        IniPrevState iniPrev;
         iniPrev.iniPath = configsDir / L"gakuloader.ini";
         iniPrev.dllFilename = WidenUtf8Local(op.iniPluginEnable->dllFilename);
-        wchar_t prevBuf[64]{};
-        const DWORD len = GetPrivateProfileStringW(L"plugins", iniPrev.dllFilename.c_str(),
-            L"", prevBuf, 64, iniPrev.iniPath.c_str());
-        if (len > 0) {
+        wchar_t prevBuf[256]{};
+        static constexpr const wchar_t* kMissingSentinel = L"__GAKU_INI_MISSING__";
+        GetPrivateProfileStringW(L"plugins", iniPrev.dllFilename.c_str(),
+            kMissingSentinel, prevBuf, static_cast<DWORD>(std::size(prevBuf)), iniPrev.iniPath.c_str());
+        if (std::wcscmp(prevBuf, kMissingSentinel) != 0) {
             iniPrev.hadValue = true;
             iniPrev.previousValue = prevBuf;
         }
@@ -774,6 +859,64 @@ TransactionResult ExecuteTransaction(
             return res;
         }
         iniPrev.modified = true;
+        iniChanges.push_back(std::move(iniPrev));
+    }
+
+    if (!op.iniPluginCleanup.empty()) {
+        const auto configsDir = localRoot / L"Configs";
+        const auto iniPath = configsDir / L"gakuloader.ini";
+        if (std::filesystem::exists(iniPath, ec)) {
+            static constexpr const wchar_t* kMissingSentinel = L"__GAKU_INI_MISSING__";
+            for (const auto& dll : op.iniPluginCleanup) {
+                const std::wstring wideDll = WidenUtf8Local(dll);
+                wchar_t prevBuf[256]{};
+                GetPrivateProfileStringW(L"plugins", wideDll.c_str(),
+                    kMissingSentinel, prevBuf, static_cast<DWORD>(std::size(prevBuf)), iniPath.c_str());
+                if (std::wcscmp(prevBuf, kMissingSentinel) == 0) {
+                    continue;
+                }
+                if (!WritePrivateProfileStringW(L"plugins", wideDll.c_str(), nullptr, iniPath.c_str())) {
+                    res.error = "Failed cleaning up gakuloader.ini [plugins] entry: " + dll;
+                    rollback();
+                    return res;
+                }
+                iniChanges.push_back(IniPrevState{true, iniPath, wideDll, true, prevBuf});
+            }
+        }
+    }
+
+    if (receiptDst.has_value()) {
+        if (receiptSrc.has_value()) {
+            std::string copyErr;
+            if (!CopyFileAtomicReplace(*receiptSrc, *receiptDst, false, copyErr)) {
+                res.error = copyErr;
+                rollback();
+                return res;
+            }
+        } else if (op.action == "uninstall" && std::filesystem::exists(*receiptDst, ec)) {
+            if (!std::filesystem::remove(*receiptDst, ec) || ec) {
+                res.error = "Failed removing old receipt: " + NarrowUtf8Local(receiptDst->wstring());
+                rollback();
+                return res;
+            }
+        }
+    }
+
+    if (manifestDst.has_value()) {
+        if (manifestSrc.has_value()) {
+            std::string copyErr;
+            if (!CopyFileAtomicReplace(*manifestSrc, *manifestDst, false, copyErr)) {
+                res.error = copyErr;
+                rollback();
+                return res;
+            }
+        } else if (op.action == "uninstall" && std::filesystem::exists(*manifestDst, ec)) {
+            if (!std::filesystem::remove(*manifestDst, ec) || ec) {
+                res.error = "Failed removing old manifest: " + NarrowUtf8Local(manifestDst->wstring());
+                rollback();
+                return res;
+            }
+        }
     }
 
     // Success: remove backup and payload dir.

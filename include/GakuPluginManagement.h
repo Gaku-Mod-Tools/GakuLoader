@@ -70,7 +70,7 @@ typedef struct GakuHostBuildInfoV1 {
 
 typedef struct GakuPluginFileEntryV1 {
     uint32_t abiVersion; /* GAKU_PLUGIN_MANAGEMENT_VERSION */
-    uint32_t structSize; /* sizeof(GakuPluginFileEntryV1) */
+    uint32_t structSize; /* sizeof(GakuPluginFileEntryV1) or GAKU_PLUGIN_FILE_ENTRY_V1_BASE_SIZE */
     GakuPluginLoadState state;
     uint32_t flags;      /* GAKU_PLUGIN_FILE_FLAG_* */
     char dllFilename[260];
@@ -80,7 +80,11 @@ typedef struct GakuPluginFileEntryV1 {
     char subVersion[64];
     char statusReason[256];
     char reservedPad[3]; /* Must be 0. */
+    uint32_t hasRevision; /* 0 = unknown/unspecified, 1 = revision is valid */
+    uint32_t revision;    /* Non-negative release revision (0 is valid when hasRevision == 1) */
 } GakuPluginFileEntryV1;
+
+#define GAKU_PLUGIN_FILE_ENTRY_V1_BASE_SIZE ((uint32_t)offsetof(GakuPluginFileEntryV1, hasRevision))
 
 typedef struct GakuPluginManagementServiceV1 {
     uint32_t abiVersion; /* GAKU_PLUGIN_MANAGEMENT_VERSION */

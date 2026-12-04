@@ -53,7 +53,7 @@ struct IniPluginEnableOp {
 struct StagingOperation {
     std::string txId;
     std::string packageId;
-    std::string kind;                // "plugin" | "system-plugin" | "loader"
+    std::string kind;                // "plugin" | "system-plugin" | "component" | "loader"
     std::string action;              // "install" | "update" | "uninstall"
     std::string targetVersion;
     std::string payloadDir;          // relative under Staging/payloads/
@@ -61,9 +61,12 @@ struct StagingOperation {
     bool verifyOfficialSignature{false};
     std::vector<StagedFileOp> files;
     std::vector<StagedRemoveOp> removeFiles;
-    std::string receiptTargetRelPath;  // e.g. "PluginData/gaku.market/receipts/<id>.json"
-    std::string receiptPayloadRelPath; // empty on uninstall -> removes receiptTargetRelPath
+    std::string receiptTargetRelPath;   // e.g. "PluginData/gaku.market/receipts/<id>.json"
+    std::string receiptPayloadRelPath;  // empty on uninstall -> removes receiptTargetRelPath
+    std::string manifestTargetRelPath;  // e.g. "PluginData/gaku.market/manifests/<id>.json"
+    std::string manifestPayloadRelPath; // empty on uninstall -> removes manifestTargetRelPath
     std::optional<IniPluginEnableOp> iniPluginEnable;
+    std::vector<std::string> iniPluginCleanup; // plain .dll filenames to remove from [plugins]
     std::optional<StagedSignature> signature;
 };
 

@@ -56,6 +56,8 @@ struct LoadedPlugin {
     uint32_t loadState{GAKU_PLUGIN_STATE_QUERIED};
     std::string statusReason;
     bool hasMetadata{false};
+    bool hasRevision{false};
+    uint32_t revision{0};
     std::string originalAuthor;
     std::vector<std::string> maintainers;
     std::string subVersion;
@@ -114,6 +116,8 @@ struct DesktopPluginPanel {
     std::string dllFilename;
     std::string statusReason;
     bool hasMetadata{false};
+    bool hasRevision{false};
+    uint32_t revision{0};
     std::string originalAuthor;
     std::vector<std::string> maintainers;
     std::string subVersion;

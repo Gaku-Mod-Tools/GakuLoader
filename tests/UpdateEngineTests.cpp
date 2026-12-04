@@ -308,6 +308,153 @@ void CheckPreLoadPluginLifecycleAndRollback(const std::filesystem::path& workRoo
     assert(!ok4 && summary.failedCount == 1);
     assert(ReadFileText(gameRoot / L"version.dll") == "original-loader");
 
+    // 5. Component kind install, manifest deployment, INI cleanup, and rollback.
+    const auto compPayload = localRoot / L"Staging" / L"payloads" / L"tx-comp-install";
+    const std::string compDll = "component-dll-v1";
+    const std::string compManifestV1 = "{\"schema\":\"gakuloader-plugin/1\",\"id\":\"comp.asset\",\"revision\":1}\n";
+    WriteFileText(compPayload / L"CompPlugin.dll", compDll);
+    WriteFileText(compPayload / L"manifest.json", compManifestV1);
+    const std::string compDllSha = ComputeSha256Hex(reinterpret_cast<const uint8_t*>(compDll.data()), compDll.size());
+
+    json compInstallDoc = {
+        {"schema", kStagingSchema},
+        {"operations", json::array({
+            {
+                {"txId", "tx-comp-install"},
+                {"packageId", "comp.asset"},
+                {"kind", "component"},
+                {"action", "install"},
+                {"targetVersion", "1.0.0"},
+                {"payloadDir", "tx-comp-install"},
+                {"files", json::array({
+                    {{"targetRoot", "plugins"}, {"relativeTargetPath", "CompPlugin.dll"}, {"sha256", compDllSha}}
+                })},
+                {"manifestTargetRelPath", "PluginData/gaku.market/manifests/comp.asset.json"},
+                {"manifestPayloadRelPath", "manifest.json"}
+            }
+        })}
+    };
+    WriteFileText(localRoot / L"Staging" / L"pending-updates.json", compInstallDoc.dump(2));
+    const bool okCompInstall = ApplyPendingUpdates(gameRoot, localRoot, ApplyMode::PreLoadPluginsOnly,
+        kOfficialReleasePublicKeyBase64, summary, fatalErr);
+    assert(okCompInstall && summary.appliedCount == 1 && summary.deferredCount == 0 && summary.failedCount == 0);
+    assert(!HasPendingCoreUpdate(localRoot));
+    assert(ReadFileText(localRoot / L"plugins" / L"CompPlugin.dll") == compDll);
+    assert(ReadFileText(localRoot / L"PluginData" / L"gaku.market" / L"manifests" / L"comp.asset.json") == compManifestV1);
+
+    // Reject component writing to game-root or local-root Configs, and manifest outside manifests/.
+    for (const auto& badOp : json::array({
+        json{
+            {"txId", "tx-comp-bad-game"},
+            {"packageId", "comp.bad"},
+            {"kind", "component"},
+            {"action", "install"},
+            {"targetVersion", "1.0.0"},
+            {"payloadDir", "tx-evil"},
+            {"files", json::array({{{"targetRoot", "game-root"}, {"relativeTargetPath", "deps/bad.dll"}, {"sha256", evilSha}}})}
+        },
+        json{
+            {"txId", "tx-comp-bad-local"},
+            {"packageId", "comp.bad"},
+            {"kind", "component"},
+            {"action", "install"},
+            {"targetVersion", "1.0.0"},
+            {"payloadDir", "tx-evil"},
+            {"files", json::array({{{"targetRoot", "local-root"}, {"relativeTargetPath", "Configs/bad.ini"}, {"sha256", evilSha}}})}
+        },
+        json{
+            {"txId", "tx-comp-bad-manifest"},
+            {"packageId", "comp.bad"},
+            {"kind", "component"},
+            {"action", "uninstall"},
+            {"targetVersion", "1.0.0"},
+            {"manifestTargetRelPath", "PluginData/gaku.market/receipts/comp.asset.json"}
+        }
+    })) {
+        WriteFileText(localRoot / L"Staging" / L"pending-updates.json",
+            json{{"schema", kStagingSchema}, {"operations", json::array({badOp})}}.dump(2));
+        const bool okBad = ApplyPendingUpdates(gameRoot, localRoot, ApplyMode::PreLoadPluginsOnly,
+            kOfficialReleasePublicKeyBase64, summary, fatalErr);
+        assert(!okBad && summary.failedCount == 1);
+    }
+
+    // Rollback test for manifestTargetRelPath + iniPluginCleanup (read-only manifest causes write failure).
+    const auto iniPath = localRoot / L"Configs" / L"gakuloader.ini";
+    assert(WritePrivateProfileStringW(L"plugins", L"CompPlugin.dll", L"true", iniPath.c_str()));
+    assert(WritePrivateProfileStringW(L"plugins", L"LegacyAux.dll", L"false", iniPath.c_str()));
+    assert(WritePrivateProfileStringW(L"plugins", L"KeepMe.dll", L"true", iniPath.c_str()));
+
+    const auto compRollbackPayload = localRoot / L"Staging" / L"payloads" / L"tx-comp-rollback";
+    const std::string compDllV2 = "component-dll-v2";
+    const std::string compManifestV2 = "{\"schema\":\"gakuloader-plugin/1\",\"id\":\"comp.asset\",\"revision\":2}\n";
+    WriteFileText(compRollbackPayload / L"CompPlugin.dll", compDllV2);
+    WriteFileText(compRollbackPayload / L"manifest.json", compManifestV2);
+    const std::string compDllV2Sha = ComputeSha256Hex(reinterpret_cast<const uint8_t*>(compDllV2.data()), compDllV2.size());
+
+    const auto manifestTargetPath = localRoot / L"PluginData" / L"gaku.market" / L"manifests" / L"comp.asset.json";
+    assert(SetFileAttributesW(manifestTargetPath.c_str(), FILE_ATTRIBUTE_READONLY));
+    json compRollbackDoc = {
+        {"schema", kStagingSchema},
+        {"operations", json::array({
+            {
+                {"txId", "tx-comp-rollback"},
+                {"packageId", "comp.asset"},
+                {"kind", "component"},
+                {"action", "update"},
+                {"targetVersion", "2.0.0"},
+                {"payloadDir", "tx-comp-rollback"},
+                {"files", json::array({
+                    {{"targetRoot", "plugins"}, {"relativeTargetPath", "CompPlugin.dll"}, {"sha256", compDllV2Sha}}
+                })},
+                {"manifestTargetRelPath", "PluginData/gaku.market/manifests/comp.asset.json"},
+                {"manifestPayloadRelPath", "manifest.json"},
+                {"iniPluginCleanup", json::array({"CompPlugin.dll", "LegacyAux.dll"})}
+            }
+        })}
+    };
+    WriteFileText(localRoot / L"Staging" / L"pending-updates.json", compRollbackDoc.dump(2));
+    const bool okCompRollback = ApplyPendingUpdates(gameRoot, localRoot, ApplyMode::PreLoadPluginsOnly,
+        kOfficialReleasePublicKeyBase64, summary, fatalErr);
+    assert(SetFileAttributesW(manifestTargetPath.c_str(), FILE_ATTRIBUTE_NORMAL));
+    assert(!okCompRollback && summary.failedCount == 1 && summary.results[0].rolledBack);
+    assert(ReadFileText(localRoot / L"plugins" / L"CompPlugin.dll") == compDll);
+    assert(ReadFileText(manifestTargetPath) == compManifestV1);
+    GetPrivateProfileStringW(L"plugins", L"CompPlugin.dll", L"", iniVal, 32, iniPath.c_str());
+    assert(std::wstring(iniVal) == L"true");
+    GetPrivateProfileStringW(L"plugins", L"LegacyAux.dll", L"", iniVal, 32, iniPath.c_str());
+    assert(std::wstring(iniVal) == L"false");
+
+    // Successful component uninstall cleans up plugin files, manifest, and INI keys while leaving KeepMe.dll.
+    json compUninstallDoc = {
+        {"schema", kStagingSchema},
+        {"operations", json::array({
+            {
+                {"txId", "tx-comp-uninstall"},
+                {"packageId", "comp.asset"},
+                {"kind", "component"},
+                {"action", "uninstall"},
+                {"targetVersion", "1.0.0"},
+                {"removeFiles", json::array({
+                    {{"targetRoot", "plugins"}, {"relativeTargetPath", "CompPlugin.dll"}}
+                })},
+                {"manifestTargetRelPath", "PluginData/gaku.market/manifests/comp.asset.json"},
+                {"iniPluginCleanup", json::array({"CompPlugin.dll", "LegacyAux.dll", "Missing.dll"})}
+            }
+        })}
+    };
+    WriteFileText(localRoot / L"Staging" / L"pending-updates.json", compUninstallDoc.dump(2));
+    const bool okCompUninstall = ApplyPendingUpdates(gameRoot, localRoot, ApplyMode::PreLoadPluginsOnly,
+        kOfficialReleasePublicKeyBase64, summary, fatalErr);
+    assert(okCompUninstall && summary.appliedCount == 1 && summary.failedCount == 0);
+    assert(!std::filesystem::exists(localRoot / L"plugins" / L"CompPlugin.dll"));
+    assert(!std::filesystem::exists(manifestTargetPath));
+    GetPrivateProfileStringW(L"plugins", L"CompPlugin.dll", L"ABSENT", iniVal, 32, iniPath.c_str());
+    assert(std::wstring(iniVal) == L"ABSENT");
+    GetPrivateProfileStringW(L"plugins", L"LegacyAux.dll", L"ABSENT", iniVal, 32, iniPath.c_str());
+    assert(std::wstring(iniVal) == L"ABSENT");
+    GetPrivateProfileStringW(L"plugins", L"KeepMe.dll", L"", iniVal, 32, iniPath.c_str());
+    assert(std::wstring(iniVal) == L"true");
+
     std::puts("ok: pre-load lifecycle, rollback, uninstall data preservation, and path allowlist enforcement");
 }
 

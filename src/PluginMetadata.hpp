@@ -14,6 +14,7 @@
 #include <nlohmann/json.hpp>
 #include <algorithm>
 #include <cctype>
+#include <cstddef>
 #include <cstdint>
 #include <cstring>
 #include <filesystem>
@@ -484,12 +485,20 @@ inline bool ExtractMetadata(
     const GakuPluginMetadataV1& raw,
     LoadedPlugin& out,
     std::vector<std::string>& warnings) {
-    if (raw.abiVersion != GAKU_METADATA_ABI_VERSION || raw.structSize < sizeof(GakuPluginMetadataV1)) {
+    if (raw.abiVersion != GAKU_METADATA_ABI_VERSION || raw.structSize < GAKU_METADATA_V1_BASE_SIZE) {
         return false;
     }
 
     constexpr uint32_t kMaxArrayItems = 64;
     out.hasMetadata = true;
+    if (raw.structSize >= offsetof(GakuPluginMetadataV1, revision) + sizeof(uint32_t) &&
+        raw.hasRevision != 0u) {
+        out.hasRevision = true;
+        out.revision = raw.revision;
+    } else {
+        out.hasRevision = false;
+        out.revision = 0u;
+    }
     out.originalAuthor = detail::SafeCopyCString(raw.originalAuthor, 256);
 
     out.maintainers.clear();
@@ -725,6 +734,18 @@ inline bool ApplyManifestJson(
             warnings.push_back("DLL maintainers diverges from cached manifest; using manifest maintainers");
         }
         plugin.maintainers = std::move(manifestMaintainers);
+    }
+
+    if (const auto it = doc.find("revision"); it != doc.end() && it->is_number_unsigned()) {
+        const uint64_t rawRevision = it->get<uint64_t>();
+        if (rawRevision <= (std::numeric_limits<uint32_t>::max)()) {
+            const uint32_t manifestRevision = static_cast<uint32_t>(rawRevision);
+            if (hadDllMeta && plugin.hasRevision && plugin.revision != manifestRevision) {
+                warnings.push_back("DLL revision diverges from cached manifest; using manifest revision");
+            }
+            plugin.hasRevision = true;
+            plugin.revision = manifestRevision;
+        }
     }
 
     plugin.hasMetadata = true;

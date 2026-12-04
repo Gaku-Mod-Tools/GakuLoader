@@ -5,7 +5,9 @@
 #include "GakuPluginManagement.h"
 #include <algorithm>
 #include <cassert>
+#include <cstddef>
 #include <cstdio>
+#include <cstring>
 #include <filesystem>
 #include <fstream>
 #include <sstream>
@@ -201,8 +203,36 @@ void UrlAndSummaryChecks() {
 
     GakuPluginMetadataV1 badSize{};
     badSize.abiVersion = GAKU_METADATA_ABI_VERSION;
-    badSize.structSize = sizeof(GakuPluginMetadataV1) - 1u;
+    badSize.structSize = GAKU_METADATA_V1_BASE_SIZE - 1u;
     assert(!ExtractMetadata(badSize, out, warnings));
+
+    // Old plugin returning base structSize (144B): tail revision fields must be ignored.
+    GakuPluginMetadataV1 baseOnly{};
+    baseOnly.abiVersion = GAKU_METADATA_ABI_VERSION;
+    baseOnly.structSize = GAKU_METADATA_V1_BASE_SIZE;
+    baseOnly.hasRevision = 1u;
+    baseOnly.revision = 99u;
+    warnings.clear();
+    assert(ExtractMetadata(baseOnly, out, warnings));
+    assert(out.hasMetadata && !out.hasRevision && out.revision == 0u);
+
+    // Full structSize with hasRevision=0 must treat revision as unspecified.
+    GakuPluginMetadataV1 noRev{};
+    noRev.abiVersion = GAKU_METADATA_ABI_VERSION;
+    noRev.structSize = sizeof(GakuPluginMetadataV1);
+    noRev.hasRevision = 0u;
+    noRev.revision = 77u;
+    assert(ExtractMetadata(noRev, out, warnings));
+    assert(!out.hasRevision && out.revision == 0u);
+
+    // Full structSize with hasRevision=1 and revision=0 must preserve 0 as valid revision.
+    GakuPluginMetadataV1 zeroRev{};
+    zeroRev.abiVersion = GAKU_METADATA_ABI_VERSION;
+    zeroRev.structSize = sizeof(GakuPluginMetadataV1);
+    zeroRev.hasRevision = 1u;
+    zeroRev.revision = 0u;
+    assert(ExtractMetadata(zeroRev, out, warnings));
+    assert(out.hasRevision && out.revision == 0u);
 
     const GakuPluginDependencyV1 deps[] = {
         {"", "Empty", "*", GAKU_DEPENDENCY_REQUIRED, 0u},
@@ -218,9 +248,13 @@ void UrlAndSummaryChecks() {
     raw.issuesUrl = "file:///etc/passwd";
     raw.dependencyCount = 3u;
     raw.dependencies = deps;
+    raw.auxiliaryDllCount = 0u;
+    raw.hasRevision = 1u;
+    raw.revision = 42u;
     warnings.clear();
     assert(ExtractMetadata(raw, out, warnings));
     assert(out.hasMetadata);
+    assert(out.hasRevision && out.revision == 42u);
     assert(out.repositoryUrl == "https://example.com/repo");
     assert(out.releaseUrl.empty() && out.issuesUrl.empty());
     assert(out.dependencies.size() == 1 && out.dependencies[0].pluginId == "ok.dep");
@@ -236,6 +270,9 @@ void ManifestSyncChecks() {
     plugin.localizedSummaries = {{"ja", "DLL ja"}, {"en", "DLL summary"}};
     plugin.originalAuthor = "Original Author";
     plugin.maintainers = {"Old Maintainer"};
+    plugin.subVersion = "build.42";
+    plugin.hasRevision = true;
+    plugin.revision = 0u;
 
     std::vector<std::string> warnings;
     assert(!ApplyManifestJson("not-json", plugin, warnings) && !warnings.empty());
@@ -256,9 +293,12 @@ void ManifestSyncChecks() {
         "summary": "DLL summary",
         "localizedSummaries": { "en": "DLL summary", "JA": "DLL ja" },
         "authors": ["Original Author"],
-        "maintainers": ["Old Maintainer"]
+        "maintainers": ["Old Maintainer"],
+        "revision": 0
     })", plugin, warnings));
     assert(warnings.empty());
+    assert(plugin.hasRevision && plugin.revision == 0u);
+    assert(plugin.subVersion == "build.42");
 
     // Divergent manifest warns and overrides summary, localizedSummaries, originalAuthor, and maintainers.
     warnings.clear();
@@ -269,13 +309,30 @@ void ManifestSyncChecks() {
         "summary": "Manifest summary",
         "localizedSummaries": { "zh-Hans": "Manifest zh", "en": "Manifest summary" },
         "authors": ["crested-ezios"],
-        "maintainers": []
+        "maintainers": [],
+        "revision": 7
     })", plugin, warnings));
-    assert(warnings.size() == 4);
+    assert(warnings.size() == 5);
     assert(plugin.summary == "Manifest summary");
     assert(ResolveLocalizedSummary(plugin.summary, plugin.localizedSummaries, "zh-Hans") == "Manifest zh");
     assert(plugin.originalAuthor == "crested-ezios");
     assert(plugin.maintainers.empty());
+    assert(plugin.hasRevision && plugin.revision == 7u);
+    assert(plugin.subVersion == "build.42");
+
+    // Negative, floating-point, string, boolean, and overflowing revisions are ignored.
+    for (const char* badManifest : {
+            R"({"schema":"gakuloader-plugin/1","id":"gaku.sample","revision":-1})",
+            R"({"schema":"gakuloader-plugin/1","id":"gaku.sample","revision":1.5})",
+            R"({"schema":"gakuloader-plugin/1","id":"gaku.sample","revision":"99"})",
+            R"({"schema":"gakuloader-plugin/1","id":"gaku.sample","revision":true})",
+            R"({"schema":"gakuloader-plugin/1","id":"gaku.sample","revision":4294967296})"
+        }) {
+        warnings.clear();
+        assert(ApplyManifestJson(badManifest, plugin, warnings));
+        assert(plugin.hasRevision && plugin.revision == 7u);
+        assert(plugin.subVersion == "build.42");
+    }
 
     // Derived plugin with multiple authors and maintainers, starting with no DLL metadata.
     GakuLoader::LoadedPlugin noDllMeta;
@@ -287,10 +344,33 @@ void ManifestSyncChecks() {
         "id": "gaku.derived",
         "summary": "Derived summary",
         "authors": ["Upstream One", "Upstream Two"],
-        "maintainers": ["crested-ezios"]
+        "maintainers": ["crested-ezios"],
+        "revision": -5
     })", noDllMeta, warnings));
     assert(warnings.empty());
     assert(noDllMeta.hasMetadata);
+    assert(!noDllMeta.hasRevision && noDllMeta.revision == 0u);
+
+    // Simulated new caller reading an older service returning base structSize.
+    GakuPluginSummaryV1 oldServiceSummary{};
+    oldServiceSummary.abiVersion = GAKU_PLUGINS_SERVICE_VERSION;
+    oldServiceSummary.structSize = GAKU_PLUGINS_SUMMARY_V1_BASE_SIZE;
+    oldServiceSummary.hasRevision = 1u;
+    oldServiceSummary.revision = 88u;
+    const bool callerHasSummaryRev =
+        oldServiceSummary.structSize >= offsetof(GakuPluginSummaryV1, revision) + sizeof(uint32_t) &&
+        oldServiceSummary.hasRevision != 0u;
+    assert(!callerHasSummaryRev);
+
+    GakuPluginFileEntryV1 oldServiceEntry{};
+    oldServiceEntry.abiVersion = GAKU_PLUGIN_MANAGEMENT_VERSION;
+    oldServiceEntry.structSize = GAKU_PLUGIN_FILE_ENTRY_V1_BASE_SIZE;
+    oldServiceEntry.hasRevision = 1u;
+    oldServiceEntry.revision = 88u;
+    const bool callerHasEntryRev =
+        oldServiceEntry.structSize >= offsetof(GakuPluginFileEntryV1, revision) + sizeof(uint32_t) &&
+        oldServiceEntry.hasRevision != 0u;
+    assert(!callerHasEntryRev);
     assert(noDllMeta.summary == "Derived summary");
     assert(noDllMeta.originalAuthor == "Upstream One, Upstream Two");
     assert(noDllMeta.maintainers.size() == 1 && noDllMeta.maintainers[0] == "crested-ezios");
@@ -495,7 +575,8 @@ void HostIntegrationChecks(const std::filesystem::path& root) {
                 "zh-Hans": "清单同步摘要"
             },
             "authors": ["crested-ezios"],
-            "maintainers": ["Maintainer Sync"]
+            "maintainers": ["Maintainer Sync"],
+            "revision": 5
         })";
     }
 
@@ -522,6 +603,7 @@ void HostIntegrationChecks(const std::filesystem::path& root) {
     assert(LoadedIndex("meta.base") < LoadedIndex("meta.consumer"));
     assert(base.activated && !base.failed && base.loadState == GAKU_PLUGIN_STATE_ACTIVATED);
     assert(base.hasMetadata);
+    assert(base.hasRevision && base.revision == 0u);
     assert(base.originalAuthor == "Original Base Author");
     assert(base.maintainers.size() == 2 && base.maintainers[0] == "Maintainer One" && base.maintainers[1] == "Maintainer Two");
     assert(base.subVersion == "build.42");
@@ -537,8 +619,9 @@ void HostIntegrationChecks(const std::filesystem::path& root) {
     assert(broken.loadState == GAKU_PLUGIN_STATE_DEPENDENCY_ERROR);
 
     assert(optA.activated && !optA.failed && optA.loadState == GAKU_PLUGIN_STATE_ACTIVATED);
+    assert(optA.hasMetadata && !optA.hasRevision && optA.revision == 0u);
     assert(optB.activated && !optB.failed && optB.loadState == GAKU_PLUGIN_STATE_ACTIVATED);
-    assert(optB.hasMetadata);
+    assert(optB.hasMetadata && optB.hasRevision && optB.revision == 5u);
     assert(optB.summary == "Manifest synced opt_cycle_b summary");
     assert(ResolveLocalizedSummary(optB.summary, optB.localizedSummaries, "zh-Hans") == "清单同步摘要");
     assert(optB.originalAuthor == "crested-ezios");
@@ -551,11 +634,41 @@ void HostIntegrationChecks(const std::filesystem::path& root) {
         GAKU_PLUGIN_MANAGEMENT_VERSION, sizeof(mgmt), &mgmt) == GAKU_OK);
     uint32_t fileCount = 0;
     assert(mgmt.getPluginFileCount(&fileCount) == GAKU_OK && fileCount >= 7u);
-    bool sawSys = false, sawDisabled = false, sawAux = false;
+
+    // Base-size backward compatibility check for MgmtGetPluginFileAt.
+    struct GuardedBaseFileEntry {
+        unsigned char bytes[GAKU_PLUGIN_FILE_ENTRY_V1_BASE_SIZE];
+        uint32_t canary;
+    };
+    static_assert(sizeof(GuardedBaseFileEntry) == GAKU_PLUGIN_FILE_ENTRY_V1_BASE_SIZE + 4u);
+    GuardedBaseFileEntry baseFileBuf{};
+    baseFileBuf.canary = 0x12345678u;
+    assert(mgmt.getPluginFileAt(0u, GAKU_PLUGIN_FILE_ENTRY_V1_BASE_SIZE - 1u,
+        reinterpret_cast<GakuPluginFileEntryV1*>(baseFileBuf.bytes)) == GAKU_E_SIZE);
+    assert(baseFileBuf.canary == 0x12345678u);
+    assert(mgmt.getPluginFileAt(0u, GAKU_PLUGIN_FILE_ENTRY_V1_BASE_SIZE,
+        reinterpret_cast<GakuPluginFileEntryV1*>(baseFileBuf.bytes)) == GAKU_OK);
+    assert(baseFileBuf.canary == 0x12345678u);
+    GakuPluginFileEntryV1 baseFileView{};
+    std::memcpy(&baseFileView, baseFileBuf.bytes, GAKU_PLUGIN_FILE_ENTRY_V1_BASE_SIZE);
+    assert(baseFileView.structSize == GAKU_PLUGIN_FILE_ENTRY_V1_BASE_SIZE);
+
+    bool sawSys = false, sawDisabled = false, sawAux = false, sawBase = false, sawOptA = false, sawOptB = false;
     for (uint32_t i = 0; i < fileCount; ++i) {
         GakuPluginFileEntryV1 entry{};
         assert(mgmt.getPluginFileAt(i, sizeof(entry), &entry) == GAKU_OK);
-        if (_stricmp(entry.dllFilename, "sys-role.dll") == 0) {
+        assert(entry.structSize == sizeof(GakuPluginFileEntryV1));
+        if (_stricmp(entry.dllFilename, "zzz-base.dll") == 0) {
+            sawBase = true;
+            assert(entry.hasRevision == 1u && entry.revision == 0u);
+            assert(std::strcmp(entry.subVersion, "build.42") == 0);
+        } else if (_stricmp(entry.dllFilename, "opt-cycle-a.dll") == 0) {
+            sawOptA = true;
+            assert(entry.hasRevision == 0u && entry.revision == 0u);
+        } else if (_stricmp(entry.dllFilename, "opt-cycle-b.dll") == 0) {
+            sawOptB = true;
+            assert(entry.hasRevision == 1u && entry.revision == 5u);
+        } else if (_stricmp(entry.dllFilename, "sys-role.dll") == 0) {
             sawSys = true;
             assert((entry.flags & GAKU_PLUGIN_FILE_FLAG_SYSTEM_PLUGIN) != 0);
             assert((entry.flags & GAKU_PLUGIN_FILE_FLAG_CONFIGURED_ENABLED) != 0);
@@ -564,12 +677,14 @@ void HostIntegrationChecks(const std::filesystem::path& root) {
             sawDisabled = true;
             assert(entry.state == GAKU_PLUGIN_STATE_DISABLED);
             assert((entry.flags & GAKU_PLUGIN_FILE_FLAG_CONFIGURED_ENABLED) == 0);
+            assert(entry.hasRevision == 0u && entry.revision == 0u);
         } else if (_stricmp(entry.dllFilename, "aux-marker.dll") == 0) {
             sawAux = true;
             assert((entry.flags & GAKU_PLUGIN_FILE_FLAG_AUXILIARY) != 0);
+            assert(entry.hasRevision == 0u && entry.revision == 0u);
         }
     }
-    assert(sawSys && sawDisabled && sawAux);
+    assert(sawSys && sawDisabled && sawAux && sawBase && sawOptA && sawOptB);
 
     assert(mgmt.setPluginEnabled("disabled-probe.dll", 1u) == GAKU_OK);
     assert(mgmt.setPendingUpdateBanner(3u, 1u, "Core + 2 plugins") == GAKU_OK);
