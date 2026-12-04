@@ -50,86 +50,25 @@ void WriteFileText(const std::filesystem::path& p, const std::string& content) {
     assert(out.good());
 }
 
-void CheckSha256() {
+void CheckSha256AndSumsParsing() {
     assert(ComputeSha256Hex(nullptr, 0) ==
         "e3b0c44298fc1c149afbf4c8996fb92427ae41e4649b934ca495991b7852b855");
     const char abc[] = "abc";
     assert(ComputeSha256Hex(reinterpret_cast<const uint8_t*>(abc), 3) ==
         "ba7816bf8f01cfea414140de5dae2223b00361a396177a9cb410ff61f20015ad");
-    std::puts("ok: SHA-256 vectors");
-}
 
-void CheckRfc8032Ed25519Vectors() {
-    struct Vector {
-        const char* pubHex;
-        const char* msgHex;
-        const char* sigHex;
-    };
-    // RFC 8032 Section 7.1 official test vectors (TEST 1, TEST 2, TEST 3, TEST SHA(abc))
-    const Vector vectors[] = {
-        {
-            "d75a980182b10ab7d54bfed3c964073a0ee172f3daa62325af021a68f707511a",
-            "",
-            "e5564300c360ac729086e2cc806e828a84877f1eb8e5d974d873e06522490155"
-            "5fb8821590a33bacc61e39701cf9b46bd25bf5f0595bbe24655141438e7a100b"
-        },
-        {
-            "3d4017c3e843895a92b70aa74d1b7ebc9c982ccf2ec4968cc0cd55f12af4660c",
-            "72",
-            "92a009a9f0d4cab8720e820b5f642540a2b27b5416503f8fb3762223ebdb69da"
-            "085ac1e43e15996e458f3613d0f11d8c387b2eaeb4302aeeb00d291612bb0c00"
-        },
-        {
-            "fc51cd8e6218a1a38da47ed00230f0580816ed13ba3303ac5deb911548908025",
-            "af82",
-            "6291d657deec24024827e69c3abe01a30ce548a284743a445e3680d7db5ac3ac"
-            "18ff9b538d16f290ae67f760984dc6594a7c15e9716ed28dc027beceea1ec40a"
-        },
-        {
-            "ec172b93ad5e563bf4932c70e1245034c35467ef2efd4d64ebf819683467e2bf",
-            "ddaf35a193617abacc417349ae20413112e6fa4e89a97ea20a9eeee64b55d39a"
-            "2192992a274fc1a836ba3c23a3feebbd454d4423643ce80e2a9ac94fa54ca49f",
-            "dc2a4459e7369633a52b1bf277839a00201009a3efbf3ecb69bea2186c26b589"
-            "09351fc9ac90b3ecfdfbc7c66431e0303dca179c138ac17ad9bef1177331a704"
-        }
-    };
-
-    for (const auto& v : vectors) {
-        const auto pub = HexDecode(v.pubHex);
-        const auto msg = HexDecode(v.msgHex);
-        const auto sig = HexDecode(v.sigHex);
-        assert(pub.size() == 32 && sig.size() == 64);
-        assert(VerifyEd25519(pub.data(), msg.data(), msg.size(), sig.data()));
-
-        // Negative: tamper signature bit
-        auto badSig = sig;
-        badSig[0] ^= 0x01;
-        assert(!VerifyEd25519(pub.data(), msg.data(), msg.size(), badSig.data()));
-
-        // Negative: tamper pubkey bit
-        auto badPub = pub;
-        badPub[10] ^= 0x01;
-        assert(!VerifyEd25519(badPub.data(), msg.data(), msg.size(), sig.data()));
-
-        // Negative: non-canonical S >= L (set S = L)
-        auto nonCanonicalSig = sig;
-        const uint8_t orderL[32] = {
-            0xed, 0xd3, 0xf5, 0x5c, 0x1a, 0x63, 0x12, 0x58,
-            0xd6, 0x9c, 0xf7, 0xa2, 0xde, 0xf9, 0xde, 0x14,
-            0x00, 0x00, 0x00, 0x00, 0x00, 0x00, 0x00, 0x00,
-            0x00, 0x00, 0x00, 0x00, 0x00, 0x00, 0x00, 0x10
-        };
-        std::memcpy(nonCanonicalSig.data() + 32, orderL, 32);
-        assert(!VerifyEd25519(pub.data(), msg.data(), msg.size(), nonCanonicalSig.data()));
-    }
-
-    // Tamper message
-    const auto pub2 = HexDecode(vectors[1].pubHex);
-    const auto sig2 = HexDecode(vectors[1].sigHex);
-    const uint8_t wrongMsg[] = {0x73};
-    assert(!VerifyEd25519(pub2.data(), wrongMsg, 1, sig2.data()));
-
-    std::puts("ok: RFC 8032 Ed25519 vectors + canonical rejection");
+    std::unordered_map<std::string, std::string> sums;
+    std::string err;
+    const std::string sumsText =
+        "ba7816bf8f01cfea414140de5dae2223b00361a396177a9cb410ff61f20015ad *version.dll\n"
+        "e3b0c44298fc1c149afbf4c8996fb92427ae41e4649b934ca495991b7852b855  GakuLoader/tools/GakuUpdater.exe\r\n";
+    assert(ParseSha256Sums(sumsText, sums, err));
+    assert(sums.size() == 2);
+    assert(sums["version.dll"] == "ba7816bf8f01cfea414140de5dae2223b00361a396177a9cb410ff61f20015ad");
+    assert(sums["GakuLoader/tools/GakuUpdater.exe"] ==
+        "e3b0c44298fc1c149afbf4c8996fb92427ae41e4649b934ca495991b7852b855");
+    assert(!ParseSha256Sums("not-a-valid-hash version.dll\n", sums, err));
+    std::puts("ok: SHA-256 vectors and SHA256SUMS.txt parsing");
 }
 
 void CheckPathValidation() {
@@ -204,8 +143,7 @@ void CheckPreLoadPluginLifecycleAndRollback(const std::filesystem::path& workRoo
 
     ApplySummary summary;
     std::string fatalErr;
-    const bool ok1 = ApplyPendingUpdates(gameRoot, localRoot, ApplyMode::PreLoadPluginsOnly,
-        kOfficialReleasePublicKeyBase64, summary, fatalErr);
+    const bool ok1 = ApplyPendingUpdates(gameRoot, localRoot, ApplyMode::PreLoadPluginsOnly, summary, fatalErr);
     assert(ok1 && fatalErr.empty());
     assert(summary.appliedCount == 1 && summary.deferredCount == 1 && summary.failedCount == 0);
     assert(ReadFileText(localRoot / L"plugins" / L"TestPlugin.dll") == dllV1);
@@ -243,8 +181,7 @@ void CheckPreLoadPluginLifecycleAndRollback(const std::filesystem::path& workRoo
     };
     WriteFileText(localRoot / L"Staging" / L"pending-updates.json", rollbackDoc.dump(2));
 
-    const bool ok2 = ApplyPendingUpdates(gameRoot, localRoot, ApplyMode::PreLoadPluginsOnly,
-        kOfficialReleasePublicKeyBase64, summary, fatalErr,
+    const bool ok2 = ApplyPendingUpdates(gameRoot, localRoot, ApplyMode::PreLoadPluginsOnly, summary, fatalErr,
         [](size_t fileIndex, const std::filesystem::path&) { return fileIndex != 1; });
     assert(!ok2 && summary.failedCount == 1 && summary.results[0].rolledBack);
     assert(ReadFileText(localRoot / L"plugins" / L"TestPlugin.dll") == dllV1);
@@ -273,8 +210,7 @@ void CheckPreLoadPluginLifecycleAndRollback(const std::filesystem::path& workRoo
         })}
     };
     WriteFileText(localRoot / L"Staging" / L"pending-updates.json", uninstallDoc.dump(2));
-    const bool ok3 = ApplyPendingUpdates(gameRoot, localRoot, ApplyMode::PreLoadPluginsOnly,
-        kOfficialReleasePublicKeyBase64, summary, fatalErr);
+    const bool ok3 = ApplyPendingUpdates(gameRoot, localRoot, ApplyMode::PreLoadPluginsOnly, summary, fatalErr);
     assert(ok3 && summary.appliedCount == 1);
     assert(!std::filesystem::exists(localRoot / L"plugins" / L"TestPlugin.dll"));
     assert(!std::filesystem::exists(localRoot / L"plugins" / L"TestPlugin.UI" / L"index.html"));
@@ -303,8 +239,7 @@ void CheckPreLoadPluginLifecycleAndRollback(const std::filesystem::path& workRoo
         })}
     };
     WriteFileText(localRoot / L"Staging" / L"pending-updates.json", evilDoc.dump(2));
-    const bool ok4 = ApplyPendingUpdates(gameRoot, localRoot, ApplyMode::FullOutOfProcess,
-        kOfficialReleasePublicKeyBase64, summary, fatalErr);
+    const bool ok4 = ApplyPendingUpdates(gameRoot, localRoot, ApplyMode::FullOutOfProcess, summary, fatalErr);
     assert(!ok4 && summary.failedCount == 1);
     assert(ReadFileText(gameRoot / L"version.dll") == "original-loader");
 
@@ -335,8 +270,7 @@ void CheckPreLoadPluginLifecycleAndRollback(const std::filesystem::path& workRoo
         })}
     };
     WriteFileText(localRoot / L"Staging" / L"pending-updates.json", compInstallDoc.dump(2));
-    const bool okCompInstall = ApplyPendingUpdates(gameRoot, localRoot, ApplyMode::PreLoadPluginsOnly,
-        kOfficialReleasePublicKeyBase64, summary, fatalErr);
+    const bool okCompInstall = ApplyPendingUpdates(gameRoot, localRoot, ApplyMode::PreLoadPluginsOnly, summary, fatalErr);
     assert(okCompInstall && summary.appliedCount == 1 && summary.deferredCount == 0 && summary.failedCount == 0);
     assert(!HasPendingCoreUpdate(localRoot));
     assert(ReadFileText(localRoot / L"plugins" / L"CompPlugin.dll") == compDll);
@@ -373,8 +307,7 @@ void CheckPreLoadPluginLifecycleAndRollback(const std::filesystem::path& workRoo
     })) {
         WriteFileText(localRoot / L"Staging" / L"pending-updates.json",
             json{{"schema", kStagingSchema}, {"operations", json::array({badOp})}}.dump(2));
-        const bool okBad = ApplyPendingUpdates(gameRoot, localRoot, ApplyMode::PreLoadPluginsOnly,
-            kOfficialReleasePublicKeyBase64, summary, fatalErr);
+        const bool okBad = ApplyPendingUpdates(gameRoot, localRoot, ApplyMode::PreLoadPluginsOnly, summary, fatalErr);
         assert(!okBad && summary.failedCount == 1);
     }
 
@@ -413,8 +346,7 @@ void CheckPreLoadPluginLifecycleAndRollback(const std::filesystem::path& workRoo
         })}
     };
     WriteFileText(localRoot / L"Staging" / L"pending-updates.json", compRollbackDoc.dump(2));
-    const bool okCompRollback = ApplyPendingUpdates(gameRoot, localRoot, ApplyMode::PreLoadPluginsOnly,
-        kOfficialReleasePublicKeyBase64, summary, fatalErr);
+    const bool okCompRollback = ApplyPendingUpdates(gameRoot, localRoot, ApplyMode::PreLoadPluginsOnly, summary, fatalErr);
     assert(SetFileAttributesW(manifestTargetPath.c_str(), FILE_ATTRIBUTE_NORMAL));
     assert(!okCompRollback && summary.failedCount == 1 && summary.results[0].rolledBack);
     assert(ReadFileText(localRoot / L"plugins" / L"CompPlugin.dll") == compDll);
@@ -443,8 +375,7 @@ void CheckPreLoadPluginLifecycleAndRollback(const std::filesystem::path& workRoo
         })}
     };
     WriteFileText(localRoot / L"Staging" / L"pending-updates.json", compUninstallDoc.dump(2));
-    const bool okCompUninstall = ApplyPendingUpdates(gameRoot, localRoot, ApplyMode::PreLoadPluginsOnly,
-        kOfficialReleasePublicKeyBase64, summary, fatalErr);
+    const bool okCompUninstall = ApplyPendingUpdates(gameRoot, localRoot, ApplyMode::PreLoadPluginsOnly, summary, fatalErr);
     assert(okCompUninstall && summary.appliedCount == 1 && summary.failedCount == 0);
     assert(!std::filesystem::exists(localRoot / L"plugins" / L"CompPlugin.dll"));
     assert(!std::filesystem::exists(manifestTargetPath));
@@ -458,21 +389,18 @@ void CheckPreLoadPluginLifecycleAndRollback(const std::filesystem::path& workRoo
     std::puts("ok: pre-load lifecycle, rollback, uninstall data preservation, and path allowlist enforcement");
 }
 
-int VerifySignedReleaseDir(
+int VerifyCoreReleaseDir(
     const std::filesystem::path& releaseDir,
-    std::string_view version,
-    std::string_view pubKeyBase64) {
+    std::string_view version) {
     const std::string sumsText = ReadFileText(releaseDir / L"SHA256SUMS.txt");
-    const std::string sigText = ReadFileText(releaseDir / L"SHA256SUMS.sig");
-    SignedSumsResult res;
+    std::unordered_map<std::string, std::string> fileSha256Lower;
     std::string err;
-    if (!VerifySignedSums(pubKeyBase64, kLoaderReleaseDomainPrefix, version, sumsText, sigText, res, err)) {
-        std::fprintf(stderr, "VerifySignedSums failed: %s\n", err.c_str());
+    if (!ParseSha256Sums(sumsText, fileSha256Lower, err)) {
+        std::fprintf(stderr, "ParseSha256Sums failed: %s\n", err.c_str());
         return 1;
     }
 
-    // Also run a FullOutOfProcess loader staging transaction against a temp gameRoot using this signed dir!
-    const auto tempRoot = releaseDir.parent_path() / L"signed-apply-test";
+    const auto tempRoot = releaseDir.parent_path() / L"core-apply-test";
     std::error_code ec;
     std::filesystem::remove_all(tempRoot, ec);
     const auto gameRoot = tempRoot / L"game";
@@ -483,7 +411,7 @@ int VerifySignedReleaseDir(
 
     const auto payloadDir = localRoot / L"Staging" / L"payloads" / L"tx-core";
     json filesArr = json::array();
-    for (const auto& [rel, sha] : res.fileSha256Lower) {
+    for (const auto& [rel, sha] : fileSha256Lower) {
         const auto src = releaseDir / std::filesystem::path(rel);
         std::string targetRoot;
         std::string targetRel = rel;
@@ -515,14 +443,7 @@ int VerifySignedReleaseDir(
                 {"targetVersion", std::string(version)},
                 {"payloadDir", "tx-core"},
                 {"requiresCoreUpdater", true},
-                {"verifyOfficialSignature", true},
-                {"files", filesArr},
-                {"signature", {
-                    {"domainPrefix", kLoaderReleaseDomainPrefix},
-                    {"version", std::string(version)},
-                    {"sumsText", sumsText},
-                    {"sigBase64", sigText}
-                }}
+                {"files", filesArr}
             }
         })}
     };
@@ -530,21 +451,20 @@ int VerifySignedReleaseDir(
 
     ApplySummary summary;
     std::string fatalErr;
-    const bool ok = ApplyPendingUpdates(gameRoot, localRoot, ApplyMode::FullOutOfProcess,
-        pubKeyBase64, summary, fatalErr);
+    const bool ok = ApplyPendingUpdates(gameRoot, localRoot, ApplyMode::FullOutOfProcess, summary, fatalErr);
     assert(ok && summary.appliedCount == 1 && summary.failedCount == 0);
     assert(ReadFileText(gameRoot / L"version.dll") == ReadFileText(releaseDir / L"version.dll"));
     assert(ReadFileText(localRoot / L"tools" / L"GakuUpdater.exe") ==
            ReadFileText(releaseDir / L"GakuLoader" / L"tools" / L"GakuUpdater.exe"));
 
-    std::puts("ok: Node.js Ed25519 signature cross-verified and FullOutOfProcess core transaction applied");
+    std::puts("ok: SHA-256 checksums verified and FullOutOfProcess core transaction applied");
     return 0;
 }
 
 } // namespace
 
 int wmain(int argc, wchar_t** argv) {
-    if (argc == 5 && std::wstring(argv[1]) == L"--verify-signed-dir") {
+    if (argc == 4 && std::wstring(argv[1]) == L"--verify-core-dir") {
         const std::filesystem::path dir(argv[2]);
         const auto narrow = [](const wchar_t* w) {
             const int bytes = WideCharToMultiByte(CP_UTF8, 0, w, -1, nullptr, 0, nullptr, nullptr);
@@ -552,7 +472,7 @@ int wmain(int argc, wchar_t** argv) {
             if (bytes > 1) WideCharToMultiByte(CP_UTF8, 0, w, -1, s.data(), bytes, nullptr, nullptr);
             return s;
         };
-        return VerifySignedReleaseDir(dir, narrow(argv[3]), narrow(argv[4]));
+        return VerifyCoreReleaseDir(dir, narrow(argv[3]));
     }
 
     if (argc != 2) {
@@ -563,11 +483,10 @@ int wmain(int argc, wchar_t** argv) {
     const std::filesystem::path root(argv[1]);
     assert(root.is_absolute());
 
-    CheckSha256();
-    CheckRfc8032Ed25519Vectors();
+    CheckSha256AndSumsParsing();
     CheckPathValidation();
     CheckPreLoadPluginLifecycleAndRollback(root);
 
-    std::puts("PASS: SHA-256, RFC 8032 Ed25519, staging lifecycle, rollback, and path security");
+    std::puts("PASS: SHA-256, staging lifecycle, rollback, and path security");
     return 0;
 }

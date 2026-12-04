@@ -340,7 +340,6 @@ bool ParseOperation(const json& item, StagingOperation& op, std::string& outErro
     op.targetVersion = item.value("targetVersion", "");
     op.payloadDir = item.value("payloadDir", op.txId);
     op.requiresCoreUpdater = item.value("requiresCoreUpdater", false);
-    op.verifyOfficialSignature = item.value("verifyOfficialSignature", false);
 
     if (!IsValidSafeId(op.txId)) {
         outError = "Invalid txId";
@@ -447,16 +446,6 @@ bool ParseOperation(const json& item, StagingOperation& op, std::string& outErro
         }
     }
 
-    if (item.contains("signature") && item["signature"].is_object()) {
-        const auto& s = item["signature"];
-        StagedSignature sig;
-        sig.domainPrefix = s.value("domainPrefix", "");
-        sig.version = s.value("version", "");
-        sig.sumsText = s.value("sumsText", "");
-        sig.sigBase64 = s.value("sigBase64", "");
-        op.signature = std::move(sig);
-    }
-
     return true;
 }
 
@@ -495,26 +484,12 @@ void RollbackTransaction(
     }
 }
 
-std::string LookupSignedHash(
-    const UpdateCrypto::SignedSumsResult& signedSums,
-    const StagedFileOp& fileOp,
-    const std::string& normalizedRel) {
-    auto it = signedSums.fileSha256Lower.find(normalizedRel);
-    if (it != signedSums.fileSha256Lower.end()) return it->second;
-    if (fileOp.targetRoot == "local-root") {
-        it = signedSums.fileSha256Lower.find("GakuLoader/" + normalizedRel);
-        if (it != signedSums.fileSha256Lower.end()) return it->second;
-    }
-    return {};
-}
-
 TransactionResult ExecuteTransaction(
     const json& rawOp,
     const StagingOperation& op,
     const std::filesystem::path& gameRoot,
     const std::filesystem::path& localRoot,
     ApplyMode mode,
-    std::string_view trustedPublicKeyBase64,
     const FaultInjector& faultInjector,
     bool& outKeepInQueue) {
     outKeepInQueue = false;
@@ -529,35 +504,6 @@ TransactionResult ExecuteTransaction(
         res.deferred = true;
         outKeepInQueue = true;
         return res;
-    }
-
-    const bool requireSignature =
-        op.kind == "loader" || op.verifyOfficialSignature || op.requiresCoreUpdater;
-
-    UpdateCrypto::SignedSumsResult signedSums;
-    if (requireSignature) {
-        if (!op.signature.has_value()) {
-            res.error = "Missing required Ed25519 signature for " + op.packageId;
-            return res;
-        }
-        const auto& sig = *op.signature;
-        if (op.kind == "loader") {
-            if (sig.domainPrefix != UpdateCrypto::kLoaderReleaseDomainPrefix) {
-                res.error = "Unexpected signature domainPrefix for loader update";
-                return res;
-            }
-            if (!op.targetVersion.empty() && sig.version != op.targetVersion) {
-                res.error = "Signed version does not match targetVersion";
-                return res;
-            }
-        }
-        std::string sigErr;
-        if (!UpdateCrypto::VerifySignedSums(
-                trustedPublicKeyBase64, sig.domainPrefix, sig.version,
-                sig.sumsText, sig.sigBase64, signedSums, sigErr)) {
-            res.error = sigErr;
-            return res;
-        }
     }
 
     const auto payloadsRoot = localRoot / L"Staging" / L"payloads";
@@ -627,18 +573,6 @@ TransactionResult ExecuteTransaction(
                 res.error = "Invalid SHA-256 hex in staging op for " + normRel;
                 return res;
             }
-        }
-        if (requireSignature) {
-            const std::string signedSha = LookupSignedHash(signedSums, fileOp, normRel);
-            if (signedSha.empty()) {
-                res.error = "Staged file missing from signed SHA256SUMS: " + normRel;
-                return res;
-            }
-            if (!expectedSha.empty() && expectedSha != signedSha) {
-                res.error = "Staged SHA-256 mismatch against signed SHA256SUMS for " + normRel;
-                return res;
-            }
-            expectedSha = signedSha;
         }
         if (expectedSha.empty()) {
             res.error = "Missing expected SHA-256 for staged file: " + normRel;
@@ -1012,7 +946,6 @@ bool ApplyPendingUpdates(
     const std::filesystem::path& gameRoot,
     const std::filesystem::path& localRoot,
     ApplyMode mode,
-    std::string_view trustedPublicKeyBase64,
     ApplySummary& outSummary,
     std::string& outFatalError,
     const FaultInjector& faultInjector) {
@@ -1065,7 +998,7 @@ bool ApplyPendingUpdates(
 
         bool keepInQueue = false;
         TransactionResult txRes = ExecuteTransaction(
-            item, op, gameRoot, localRoot, mode, trustedPublicKeyBase64, faultInjector, keepInQueue);
+            item, op, gameRoot, localRoot, mode, faultInjector, keepInQueue);
         if (txRes.deferred) {
             outSummary.deferredCount++;
         } else if (txRes.succeeded) {

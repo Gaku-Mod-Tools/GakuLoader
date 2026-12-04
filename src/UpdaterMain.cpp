@@ -7,7 +7,6 @@
 // See LICENSE and LICENSES/GakuLoader-Plugin-Exception.txt.
 
 #include "LanguageSettings.hpp"
-#include "UpdateCrypto.hpp"
 #include "UpdateStaging.hpp"
 
 #include <windows.h>
@@ -206,7 +205,6 @@ int WINAPI wWinMain(HINSTANCE, HINSTANCE, PWSTR, int) {
         gameRoot,
         localRoot,
         GakuLoader::UpdateStaging::ApplyMode::FullOutOfProcess,
-        GakuLoader::UpdateCrypto::kOfficialReleasePublicKeyBase64,
         summary,
         fatalErr);
 

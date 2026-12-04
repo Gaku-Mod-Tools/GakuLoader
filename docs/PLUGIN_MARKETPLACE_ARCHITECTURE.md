@@ -1,6 +1,6 @@
 # GakuLoader 插件市场架构与契约规范（v1）
 
-本文档记录 **GakuLoader** 生态插件市场与自更新体系的正式架构与契约设计，涵盖系统插件角色、管理类宿主 API、仓库 `gakuloader-plugin.json` 清单、订阅源与 GitHub 自动发现机制、本地安装回执、混合事务落盘以及 SHA-256 / Ed25519 完整性校验。
+本文档记录 **GakuLoader** 生态插件市场与自更新体系的正式架构与契约设计，涵盖系统插件角色、管理类宿主 API、仓库 `gakuloader-plugin.json` 清单、订阅源与 GitHub 自动发现机制、本地安装回执、混合事务落盘以及 SHA-256 完整性校验。
 
 ---
 
@@ -35,14 +35,14 @@
 |     - F1 侧栏系统插件置顶 + 底部待应用更新徽标                               |
 |     - 退出前由 UnityQuit / QuitGuard 拉起武装好的 GakuUpdater.exe            |
 |  2. GakuMarket.dll (系统插件) + GakuMarket.UI (WebView2 Panel)              |
-|     - 混合发现、五级来源与 Origin Pinning、依赖解析、回执管理、暂存下载与验签 |
+|     - 混合发现、五级来源与 Origin Pinning、依赖解析、回执管理、暂存下载与校验 |
 +--------------------------------------+--------------------------------------+
                                        |
                                        v
 +-----------------------------------------------------------------------------+
 | 退出期独立进程 (GakuLoader/tools/GakuUpdater.exe)                           |
 |  - 等待 gakumas.exe 与关联 UnityCrashHandler64.exe 退出                     |
-|  - 强制使用内置 Ed25519 公钥复验核心包/官方系统插件 SHA256SUMS.sig           |
+|  - 落盘前复验暂存文件 SHA-256 与目标路径白名单                              |
 |  - 原子替换 version.dll / WebView2Loader.dll / GakuUpdater.exe / 插件       |
 |  - 失败自动回滚并写入 GakuLoader/Staging/last-apply-result.json             |
 +-----------------------------------------------------------------------------+
@@ -99,8 +99,7 @@
     "provider": "github-releases",
     "assetPattern": "GakuMotion-*-win-x64.zip",
     "prereleaseAssetPattern": "GakuMotion-*-win-x64.zip",
-    "checksumAsset": "SHA256SUMS.txt",
-    "signatureAsset": "SHA256SUMS.sig"
+    "checksumAsset": "SHA256SUMS.txt"
   },
   "install": {
     "layout": "plugins-root",
@@ -177,12 +176,14 @@ GakuLoader/
 
 ---
 
-## 7. 完整性校验与原子自更新状态机
+## 7. 安全边界、完整性校验与原子自更新状态机
 
-1. **分层校验**：
-   - **GakuLoader 本体与官方系统插件**：强制校验 `SHA256SUMS.txt` 与由内置 Ed25519 公钥（[UpdateCrypto.hpp](../src/UpdateCrypto.hpp)）验证的 `SHA256SUMS.sig`（签名原文格式为 `"gakuloader release <version>\n" + SHA256SUMS`）。`GakuUpdater.exe` 落盘前会再次独立复验，且不接受任何外部参数覆盖内置公钥。
-   - **精选/自定义订阅源**：下载包须匹配源内声明的 `SHA256` 与 `gakuloader-plugin.json` 一致性校验。
-   - **GitHub 自动发现**：校验 Release 资产摘要（若有）及严格 ZIP 安全检查（防 Zip-Slip、符号链接/重解析点、Windows 保留设备名、核心文件覆盖）。
+1. **信任模型与安全边界**：
+   - **信任根**：发行平台（HTTPS 传输与托管平台 TLS/认证机制，如 GitHub）及对应仓库的维护者账号本身即发行信任根；生态不维护独立于发行平台之外的 PKI、离线签名私钥或公钥轮换基础设施，以保持长期维护与交接的简单可靠。
+   - **SHA-256 定位**：`SHA256SUMS.txt` 与 Release 资产摘要用于**完整性校验**（检测下载损坏或与声明清单不一致），**不提供独立于发行源的真实性保证**。
+   - **分层校验与防护**：
+     - **GakuLoader 本体与全部受管包**：强制通过 HTTPS 拉取并校验发行来源绑定（Origin Pinning）、ZIP 归档 SHA-256（若提供 `SHA256SUMS.txt` 或平台摘要则一并核对）、`gakuloader-plugin.json` 清单一致性、严格 ZIP 安全解包（防 Zip-Slip、符号链接/重解析点、Windows 保留设备名、核心文件覆盖）、目标目录白名单与全文件所有权检查。
+     - **`GakuUpdater.exe` 落盘复验**：应用事务前重新校验暂存文件 SHA-256、目标根路径允许清单及重解析点防护，失败即原子回滚。
 2. **双阶段混合落盘**：
    - **启动前落盘（`Main.cpp`）**：在 `Initialize()` 之后、`ActivatePlugins()` 之前扫描 `Staging/pending-updates.json`，直接对仅涉及插件的事务执行“预校验 → 备份旧文件 → 替换/删除/更新回执与 INI → 清理暂存；失败即逆序还原备份”。核心包或标记 `requiresCoreUpdater` 的事务保持 `deferred`。
    - **退出期落盘（`GakuUpdater.exe`）**：等待 `gakumas.exe` 退出、清理残余 `UnityCrashHandler*` 锁文件、若更新自身 `GakuUpdater.exe` 先重命名为 `GakuUpdater.exe.old` 后写入新文件、执行完整事务并在异常时回滚，最终生成 `last-apply-result.json`。

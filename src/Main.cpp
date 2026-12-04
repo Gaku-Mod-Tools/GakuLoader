@@ -15,7 +15,6 @@
 #include "QuitGuard.hpp"
 #include "DesktopUi.hpp"
 #include "HostConfig.hpp"
-#include "UpdateCrypto.hpp"
 #include "UpdateStaging.hpp"
 
 namespace {
@@ -30,7 +29,7 @@ void ApplyPreLoadStagedUpdates(
         std::string fatalErr;
         const bool ok = GakuLoader::UpdateStaging::ApplyPendingUpdates(
             gameRoot, localRoot, GakuLoader::UpdateStaging::ApplyMode::PreLoadPluginsOnly,
-            GakuLoader::UpdateCrypto::kOfficialReleasePublicKeyBase64, summary, fatalErr);
+            summary, fatalErr);
         if (!fatalErr.empty()) {
             GakuLoader::LogError("[Staging] Pre-load staging error: %s", fatalErr.c_str());
         } else {

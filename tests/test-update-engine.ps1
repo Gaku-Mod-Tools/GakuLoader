@@ -27,34 +27,24 @@ $log = Join-Path $runDir 'update-engine-tests.log'
 & $binary $testRoot 2>&1 | Tee-Object -FilePath $log
 if ($LASTEXITCODE -ne 0) { throw "update-engine-tests failed: $LASTEXITCODE" }
 
-# 2. Node.js sign-release.mjs cross-verification against C++ Ed25519 + FullOutOfProcess apply
-$node = Get-Command node -ErrorAction SilentlyContinue
-if ($node) {
-    $signScript = Join-Path $repo 'tools\sign-release.mjs'
-    $keyPath = Join-Path $runDir 'temp-ed25519.pem'
-    $keygenOut = & $node.Source $signScript keygen --out-key $keyPath | Out-String
-    if ($LASTEXITCODE -ne 0) { throw "sign-release.mjs keygen failed" }
-    if ($keygenOut -notmatch 'PUBLIC_KEY_BASE64=([^\r\n]+)') {
-        throw "Failed to parse PUBLIC_KEY_BASE64 from sign-release.mjs output"
-    }
-    $pubB64 = $Matches[1].Trim()
+# 2. SHA256SUMS.txt parsing + FullOutOfProcess loader apply
+$releaseDir = Join-Path $runDir 'core-release'
+New-Item -ItemType Directory -Path (Join-Path $releaseDir 'GakuLoader\tools') -Force | Out-Null
+[IO.File]::WriteAllText((Join-Path $releaseDir 'version.dll'), 'core-loader-v1.2.0', [Text.Encoding]::ASCII)
+[IO.File]::WriteAllText((Join-Path $releaseDir 'WebView2Loader.dll'), 'core-wv2-v1.2.0', [Text.Encoding]::ASCII)
+[IO.File]::WriteAllText((Join-Path $releaseDir 'GakuLoader\tools\GakuUpdater.exe'), 'core-updater-v1.2.0', [Text.Encoding]::ASCII)
 
-    $releaseDir = Join-Path $runDir 'signed-release'
-    New-Item -ItemType Directory -Path (Join-Path $releaseDir 'GakuLoader\tools') -Force | Out-Null
-    [IO.File]::WriteAllText((Join-Path $releaseDir 'version.dll'), 'signed-loader-v1.2.0', [Text.Encoding]::ASCII)
-    [IO.File]::WriteAllText((Join-Path $releaseDir 'WebView2Loader.dll'), 'signed-wv2-v1.2.0', [Text.Encoding]::ASCII)
-    [IO.File]::WriteAllText((Join-Path $releaseDir 'GakuLoader\tools\GakuUpdater.exe'), 'signed-updater-v1.2.0', [Text.Encoding]::ASCII)
-
-    & $node.Source $signScript sign --dir $releaseDir --version '1.2.0' --key $keyPath 2>&1 | Tee-Object -FilePath $log -Append
-    if ($LASTEXITCODE -ne 0) { throw "sign-release.mjs sign failed" }
-    & $node.Source $signScript verify --dir $releaseDir --version '1.2.0' --pubkey $pubB64 2>&1 | Tee-Object -FilePath $log -Append
-    if ($LASTEXITCODE -ne 0) { throw "sign-release.mjs verify failed" }
-
-    & $binary --verify-signed-dir $releaseDir '1.2.0' $pubB64 2>&1 | Tee-Object -FilePath $log -Append
-    if ($LASTEXITCODE -ne 0) { throw "C++ cross-verification of Node.js signature failed: $LASTEXITCODE" }
+$sumsLines = foreach ($rel in @('GakuLoader/tools/GakuUpdater.exe', 'WebView2Loader.dll', 'version.dll')) {
+    $filePath = Join-Path $releaseDir ($rel.Replace('/', '\'))
+    $hash = (Get-FileHash -LiteralPath $filePath -Algorithm SHA256).Hash.ToLowerInvariant()
+    "$hash *$rel"
 }
+[IO.File]::WriteAllText((Join-Path $releaseDir 'SHA256SUMS.txt'), ($sumsLines -join "`n") + "`n", (New-Object Text.UTF8Encoding($false)))
 
-# 3. Real GakuUpdater.exe subprocess test: wait for child PID + apply plugin + reject unsigned loader
+& $binary --verify-core-dir $releaseDir '1.2.0' 2>&1 | Tee-Object -FilePath $log -Append
+if ($LASTEXITCODE -ne 0) { throw "Core SHA256SUMS verification failed: $LASTEXITCODE" }
+
+# 3. Real GakuUpdater.exe subprocess test: wait for child PID + apply plugin + reject SHA-256 mismatch
 $subGame = Join-Path $runDir 'updater-e2e\game'
 $subLocal = Join-Path $subGame 'GakuLoader'
 $subPayload = Join-Path $subLocal 'Staging\payloads\tx-sub-plugin'
@@ -108,28 +98,28 @@ if ([IO.File]::ReadAllText($installedPlugin) -ne 'real-updater-plugin-payload') 
     throw "GakuUpdater.exe installed unexpected SampleSub.dll content"
 }
 
-# Negative subprocess check: unsigned loader update must be rejected with exit code 1
-$badPayload = Join-Path $subLocal 'Staging\payloads\tx-unsigned-core'
+# Negative subprocess check: SHA-256 mismatch on loader update must be rejected with exit code 1
+$badPayload = Join-Path $subLocal 'Staging\payloads\tx-tampered-core'
 New-Item -ItemType Directory -Path $badPayload -Force | Out-Null
 $badCorePath = Join-Path $badPayload 'version.dll'
-[IO.File]::WriteAllText($badCorePath, 'rogue-core', [Text.Encoding]::ASCII)
-$badCoreSha = (Get-FileHash -LiteralPath $badCorePath -Algorithm SHA256).Hash.ToLowerInvariant()
+[IO.File]::WriteAllText($badCorePath, 'tampered-core', [Text.Encoding]::ASCII)
+$wrongSha = '0000000000000000000000000000000000000000000000000000000000000000'
 $badDoc = @{
     schema = 'gakuloader-staging/1'
     operations = @(
         @{
-            txId = 'tx-unsigned-core'
+            txId = 'tx-tampered-core'
             packageId = 'gakuloader.core'
             kind = 'loader'
             action = 'update'
             targetVersion = '9.9.9'
-            payloadDir = 'tx-unsigned-core'
+            payloadDir = 'tx-tampered-core'
             requiresCoreUpdater = $true
             files = @(
                 @{
                     targetRoot = 'game-root'
                     relativeTargetPath = 'version.dll'
-                    sha256 = $badCoreSha
+                    sha256 = $wrongSha
                 }
             )
         }
@@ -143,10 +133,10 @@ $updaterReject = Start-Process -FilePath $updaterExe -ArgumentList @(
     '--silent'
 ) -PassThru -Wait
 if ($updaterReject.ExitCode -eq 0) {
-    throw "GakuUpdater.exe unexpectedly accepted an unsigned loader transaction!"
+    throw "GakuUpdater.exe unexpectedly accepted a SHA-256 mismatched loader transaction!"
 }
 if ([IO.File]::ReadAllText((Join-Path $subGame 'version.dll')) -ne 'keep-core-dll') {
-    throw "GakuUpdater.exe modified version.dll despite rejecting unsigned transaction!"
+    throw "GakuUpdater.exe modified version.dll despite rejecting tampered transaction!"
 }
 
 $report = [ordered]@{
@@ -160,7 +150,7 @@ $report = [ordered]@{
     executableSha256 = Get-GakuFileHash $binary
     updaterExe = $updaterExe
     updaterSha256 = Get-GakuFileHash $updaterExe
-    scope = 'Offline SHA-256, RFC 8032 Ed25519, staging transactions, rollback, and GakuUpdater.exe subprocess checks.'
+    scope = 'Offline SHA-256, SHA256SUMS.txt parsing, staging transactions, rollback, allowlist, and GakuUpdater.exe subprocess checks.'
 }
 $report | ConvertTo-Json -Depth 5 | Set-Content -LiteralPath (Join-Path $outputDir 'report.json') -Encoding UTF8
-Write-Output 'PASS: update-engine suite (crypto, staging, rollback, and GakuUpdater.exe subprocess checks).'
+Write-Output 'PASS: update-engine suite (SHA-256, staging, rollback, and GakuUpdater.exe subprocess checks).'

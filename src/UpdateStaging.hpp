@@ -38,13 +38,6 @@ struct StagedRemoveOp {
     std::string relativeTargetPath;
 };
 
-struct StagedSignature {
-    std::string domainPrefix;
-    std::string version;
-    std::string sumsText;
-    std::string sigBase64;
-};
-
 struct IniPluginEnableOp {
     std::string dllFilename;
     bool enabled{true};
@@ -58,7 +51,6 @@ struct StagingOperation {
     std::string targetVersion;
     std::string payloadDir;          // relative under Staging/payloads/
     bool requiresCoreUpdater{false};
-    bool verifyOfficialSignature{false};
     std::vector<StagedFileOp> files;
     std::vector<StagedRemoveOp> removeFiles;
     std::string receiptTargetRelPath;   // e.g. "PluginData/gaku.market/receipts/<id>.json"
@@ -67,7 +59,6 @@ struct StagingOperation {
     std::string manifestPayloadRelPath; // empty on uninstall -> removes manifestTargetRelPath
     std::optional<IniPluginEnableOp> iniPluginEnable;
     std::vector<std::string> iniPluginCleanup; // plain .dll filenames to remove from [plugins]
-    std::optional<StagedSignature> signature;
 };
 
 struct TransactionResult {
@@ -103,7 +94,6 @@ bool ApplyPendingUpdates(
     const std::filesystem::path& gameRoot,
     const std::filesystem::path& localRoot,
     ApplyMode mode,
-    std::string_view trustedPublicKeyBase64,
     ApplySummary& outSummary,
     std::string& outFatalError,
     const FaultInjector& faultInjector = {});
