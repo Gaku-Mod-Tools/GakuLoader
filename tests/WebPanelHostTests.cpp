@@ -105,8 +105,19 @@ int main() {
 
     WebView2Ui::SetBounds("plugin.a", RECT{10, 20, 300, 400});
     Check(boundsCalls == 1 && lastPanel == "plugin.a" && lastBounds.left == 10 && lastBounds.right == 300, "bounds hook");
+    WebView2Ui::SetBounds("plugin.a", RECT{0, 0, 0, 0});
+    const RECT preservedBounds = WebView2Ui::LastBoundsForTest("plugin.a");
+    Check(boundsCalls == 1 && preservedBounds.left == 10 && preservedBounds.top == 20 &&
+        preservedBounds.right == 300 && preservedBounds.bottom == 400,
+        "empty bounds must not overwrite lastBounds");
     WebView2Ui::SetVisible("plugin.a", true);
     Check(visibleCalls == 1 && lastVisible && WebView2Ui::IsVisible("plugin.a") && !WebView2Ui::IsVisible("plugin.b"), "visible hook isolated");
+    WebView2Ui::SetVisible("plugin.a", false);
+    Check(!WebView2Ui::IsVisible("plugin.a"), "hide panel A");
+    WebView2Ui::SetVisible("plugin.a", true);
+    const RECT restoredBounds = WebView2Ui::LastBoundsForTest("plugin.a");
+    Check(WebView2Ui::IsVisible("plugin.a") && restoredBounds.left == 10 && restoredBounds.right == 300,
+        "restoring panel visibility preserves lastBounds");
     WebView2Ui::SetDpiScale(1.5f);
     Check(dpiCalls == 1 && lastDpi == 1.5f, "dpi hook");
     WebView2Ui::Focus("plugin.a");

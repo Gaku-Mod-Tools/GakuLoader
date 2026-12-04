@@ -512,6 +512,17 @@ void TestBackendQueries(Backend& backend, StubHost& host) {
     Check(p0.value("hasPanel", false), "snapshot panel flag");
     Check(p0.value("loadState", 99u) == GAKU_PLUGIN_STATE_RUNTIME_READY, "snapshot loadState");
     Check(p0.value("subVersion", "") == "build.7", "snapshot subVersion");
+    {
+        GakuLoader::LoadedPlugin metaCheck;
+        metaCheck.id = "test.plugin";
+        metaCheck.subVersion = "build.7";
+        std::vector<std::string> warnings;
+        Check(GakuLoader::Metadata::ApplyManifestJson(
+            R"({"schema":"gakuloader-plugin/1","id":"test.plugin","revision":9})",
+            metaCheck, warnings), "manifest revision accepted");
+        Check(metaCheck.hasRevision && metaCheck.revision == 9u, "manifest revision recorded");
+        Check(metaCheck.subVersion == "build.7", "manifest revision leaves subVersion display tag unchanged");
+    }
     const auto langWide = GakuLoader::LanguageSettings::kTags[GakuLoader::LanguageSettings::Current()];
     std::string langTag;
     for (const wchar_t* p = langWide; *p; ++p) langTag.push_back(static_cast<char>(*p));

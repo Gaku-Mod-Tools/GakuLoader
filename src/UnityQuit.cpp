@@ -84,6 +84,8 @@ void IssueQuitOnMainThread() {
     GakuLoader::LogInfo("[UnityQuit] host teardown complete elapsed_ms=%llu",
         static_cast<unsigned long long>(GetTickCount64() - hostStarted));
 
+    GakuLoader::LaunchUpdaterIfArmed();
+
     GakuLoader::LogInfo("[UnityQuit] calling Application.Quit(0) on the Unity main thread");
     g_phase.store(UnityQuitPhase::Calling, std::memory_order_release);
     g_quitIssued.store(true, std::memory_order_release);

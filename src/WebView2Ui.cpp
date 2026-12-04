@@ -13,6 +13,7 @@
 #include <atomic>
 #include <cmath>
 #include <cstdio>
+#include <cwchar>
 #include <cwctype>
 #include <memory>
 #include <unordered_map>
@@ -44,6 +45,7 @@ struct EnvironmentState {
 struct PanelState {
     std::string id;
     HWND parent = nullptr;
+    HWND childHwnd = nullptr;
     PanelConfig config;
     Callbacks callbacks;
     ComPtr<ICoreWebView2Controller> controller;
@@ -145,6 +147,56 @@ PanelState* FindPanelByGeneration(const std::string& panelId, uint64_t generatio
     if (!panel || panel->generation.load() != generation) return nullptr;
     return panel;
 }
+
+bool IsEmptyRect(const RECT& rect) noexcept {
+    return rect.right <= rect.left || rect.bottom <= rect.top;
+}
+
+#if !defined(GAKULOADER_WEBVIEW2_TEST)
+bool IsWebViewChildWindow(HWND hwnd) noexcept {
+    if (!hwnd || !IsWindow(hwnd)) return false;
+    wchar_t className[64]{};
+    const int len = GetClassNameW(hwnd, className, ARRAYSIZE(className));
+    if (len <= 0) return false;
+    constexpr wchar_t kPrefix[] = L"Chrome_WidgetWin_";
+    constexpr size_t kPrefixLen = ARRAYSIZE(kPrefix) - 1;
+    return static_cast<size_t>(len) >= kPrefixLen &&
+        std::wcsncmp(className, kPrefix, kPrefixLen) == 0;
+}
+
+HWND FindUnclaimedWebViewChildHwnd(HWND parent, const PanelState* self) {
+    if (!parent || !IsWindow(parent)) return nullptr;
+    for (HWND child = GetWindow(parent, GW_CHILD); child; child = GetWindow(child, GW_HWNDNEXT)) {
+        if (!IsWebViewChildWindow(child)) continue;
+        bool claimed = false;
+        for (const auto& [id, other] : g_panels) {
+            (void)id;
+            if (other && other.get() != self && other->childHwnd == child) {
+                claimed = true;
+                break;
+            }
+        }
+        if (!claimed) return child;
+    }
+    return nullptr;
+}
+
+bool AnyOtherPanelVisible(const std::string& excludeId) noexcept {
+    for (const auto& [id, other] : g_panels) {
+        if (other && id != excludeId && other->visible.load()) return true;
+    }
+    return false;
+}
+
+void HideAllWebViewChildren(HWND parent) noexcept {
+    if (!parent || !IsWindow(parent)) return;
+    for (HWND child = GetWindow(parent, GW_CHILD); child; child = GetWindow(child, GW_HWNDNEXT)) {
+        if (IsWebViewChildWindow(child) && IsWindowVisible(child)) {
+            ShowWindow(child, SW_HIDE);
+        }
+    }
+}
+#endif
 
 void RegisterGuidanceOnDocumentCreated(PanelState& panel, const std::string& script) {
     if (!panel.webview) return;
@@ -471,12 +523,20 @@ HRESULT OnControllerCreated(const std::string& panelId, uint64_t generation,
             }).Get(), nullptr);
 
     RECT bounds{};
-    if (panel->hasBounds) bounds = panel->lastBounds;
+    if (panel->hasBounds && !IsEmptyRect(panel->lastBounds)) bounds = panel->lastBounds;
     else GetClientRect(panel->parent, &bounds);
-    panel->controller->put_Bounds(bounds);
-    panel->lastBounds = bounds;
-    panel->hasBounds = true;
     panel->controller->put_IsVisible(FALSE);
+    panel->controller->put_Bounds(RECT{0, 0, 0, 0});
+    if (!IsEmptyRect(bounds)) {
+        panel->lastBounds = bounds;
+        panel->hasBounds = true;
+    }
+#if !defined(GAKULOADER_WEBVIEW2_TEST)
+    panel->childHwnd = FindUnclaimedWebViewChildHwnd(panel->parent, panel);
+    if (panel->childHwnd && IsWindow(panel->childHwnd)) {
+        ShowWindow(panel->childHwnd, SW_HIDE);
+    }
+#endif
     panel->ready.store(true);
     panel->documentReady.store(false);
     panel->initializing = false;
@@ -731,12 +791,39 @@ void SetVisible(const std::string& panelId, bool visible) {
 #else
     if (!panel->controller) return;
     if (visible && !panel->documentReady.load()) return;
-    if (visible && (!panel->hasBounds || panel->lastBounds.right <= panel->lastBounds.left ||
-        panel->lastBounds.bottom <= panel->lastBounds.top)) return;
+    if (visible && (!panel->hasBounds || IsEmptyRect(panel->lastBounds))) return;
     if (panel->visible.load() == visible) return;
-    panel->controller->put_IsVisible(visible ? TRUE : FALSE);
-    panel->visible.store(visible);
-    if (!visible) {
+    if (visible) {
+        panel->controller->put_Bounds(panel->lastBounds);
+        if ((!panel->childHwnd || !IsWindow(panel->childHwnd)) && panel->parent) {
+            panel->childHwnd = FindUnclaimedWebViewChildHwnd(panel->parent, panel);
+        }
+        if (panel->childHwnd && IsWindow(panel->childHwnd)) {
+            ShowWindow(panel->childHwnd, SW_SHOWNA);
+        }
+        panel->controller->put_IsVisible(TRUE);
+        panel->controller->NotifyParentWindowPositionChanged();
+        panel->visible.store(true);
+        if ((!panel->childHwnd || !IsWindow(panel->childHwnd)) && panel->parent) {
+            panel->childHwnd = FindUnclaimedWebViewChildHwnd(panel->parent, panel);
+        }
+    } else {
+        panel->visible.store(false);
+        panel->controller->put_IsVisible(FALSE);
+        panel->controller->put_Bounds(RECT{0, 0, 0, 0});
+        panel->controller->NotifyParentWindowPositionChanged();
+        if ((!panel->childHwnd || !IsWindow(panel->childHwnd)) && panel->parent) {
+            panel->childHwnd = FindUnclaimedWebViewChildHwnd(panel->parent, panel);
+        }
+        if (panel->childHwnd && IsWindow(panel->childHwnd)) {
+            ShowWindow(panel->childHwnd, SW_HIDE);
+        }
+        if (panel->parent && !AnyOtherPanelVisible(panelId)) {
+            HideAllWebViewChildren(panel->parent);
+        }
+        if (panel->parent) {
+            RedrawWindow(panel->parent, nullptr, nullptr, RDW_INVALIDATE | RDW_UPDATENOW);
+        }
         panel->hasFocus = false;
         panel->wantsTextInput = false;
         if (panel->callbacks.onFocusChanged) panel->callbacks.onFocusChanged(false);
@@ -748,6 +835,9 @@ void SetVisible(const std::string& panelId, bool visible) {
 void SetBounds(const std::string& panelId, const RECT& clientBounds) {
     PanelState* panel = FindPanel(panelId);
     if (!panel) return;
+    // Never overwrite lastBounds with a collapsed/empty rect; hidden panels
+    // rely on lastBounds to restore their layout on SetVisible(true).
+    if (IsEmptyRect(clientBounds)) return;
 #if defined(GAKULOADER_WEBVIEW2_TEST)
     if (g_testHooks.bounds) g_testHooks.bounds(panelId, clientBounds);
     panel->lastBounds = clientBounds;
@@ -760,7 +850,7 @@ void SetBounds(const std::string& panelId, const RECT& clientBounds) {
         panel->lastBounds.bottom == clientBounds.bottom;
     panel->lastBounds = clientBounds;
     panel->hasBounds = true;
-    if (!panel->controller || same) return;
+    if (!panel->controller || !panel->visible.load() || same) return;
     panel->controller->put_Bounds(clientBounds);
 #endif
 }
@@ -973,6 +1063,10 @@ std::string LastDiagnostic(const std::string& panelId) {
 
 #if defined(GAKULOADER_WEBVIEW2_TEST)
 void ConfigureTest(const TestHooks& hooks) { g_testHooks = hooks; }
+RECT LastBoundsForTest(const std::string& panelId) {
+    const PanelState* panel = FindPanel(panelId);
+    return panel && panel->hasBounds ? panel->lastBounds : RECT{};
+}
 void SimulateProcessFailedForTest(const std::string& panelId, const std::string& diagnostic, bool browserExited) {
     if (browserExited) {
         HandleBrowserProcessExited(diagnostic);

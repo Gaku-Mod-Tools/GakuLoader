@@ -252,6 +252,8 @@ DWORD WINAPI ExitWatchdog(LPVOID) {
     // 给插件一次收尾机会，再强制结束。逆序调用以匹配加载顺序。
     GakuLoader::Shutdown();
 
+    GakuLoader::LaunchUpdaterIfArmed();
+
     TerminateProcess(GetCurrentProcess(), 0);
     return 0;
 }
@@ -323,7 +325,18 @@ DWORD WINAPI QuitGuardThread(LPVOID) {
     return 0;
 }
 
+bool RequestGracefulExit() {
+    if (g_gameWindow == nullptr || !IsWindow(g_gameWindow)) {
+        return false;
+    }
+    g_closeSeen = true;
+    GakuLoader::LogInfo("[QuitGuard] graceful exit requested by host management service");
+    GakuLoader::RequestUnityQuit(g_gameWindow);
+    return true;
+}
+
 void StartQuitGuard() {
+    SetExitRequester(&RequestGracefulExit);
     static std::atomic_bool started{false};
     if (started.exchange(true, std::memory_order_acq_rel)) return;
 

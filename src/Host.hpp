@@ -9,6 +9,7 @@
 #pragma once
 #include "GakuPlugin.h"
 #include "GakuPluginMetadata.h"
+#include "GakuPluginManagement.h"
 #include "GakuWebPanel.h"
 #include <filesystem>
 #include <string>
@@ -17,6 +18,14 @@
 #include <windows.h>
 
 namespace GakuLoader {
+
+struct LocalizedReason {
+    uint32_t key{0}; // 0 = raw string fallback; non-zero = ManagerStrings::Key index
+    std::string arg0;
+    std::string arg1;
+    std::string arg2;
+    bool IsSet() const { return key != 0; }
+};
 
 struct DesktopDependencyInfo {
     uint32_t kind{0};
@@ -28,6 +37,7 @@ struct DesktopDependencyInfo {
     bool satisfied{true};
     bool cycleDegraded{false};
     std::string diagnostic;
+    LocalizedReason diagnosticCode;
 };
 
 struct LoadedPlugin {
@@ -42,9 +52,12 @@ struct LoadedPlugin {
     bool activated{false};
     bool runtimeReady{false};
     bool failed{false};
+    bool isSystemPlugin{false};
     uint32_t loadState{GAKU_PLUGIN_STATE_QUERIED};
     std::string statusReason;
     bool hasMetadata{false};
+    bool hasRevision{false};
+    uint32_t revision{0};
     std::string originalAuthor;
     std::vector<std::string> maintainers;
     std::string subVersion;
@@ -58,6 +71,7 @@ struct LoadedPlugin {
     std::string minLoaderVersion;
     std::vector<DesktopDependencyInfo> dependencies;
     std::vector<std::string> auxiliaryDlls;
+    LocalizedReason statusReasonCode;
 };
 
 // Roots only. Plugin DLLs are not touched until ActivatePlugins().
@@ -97,11 +111,13 @@ bool TryDispatchDesktopFrame(void (*buildFrame)(void*), void* userData);
 void RunInCallbackGate(void (*body)(void*), void* userData);
 struct DesktopPluginPanel {
     std::string id, name, version;
-    bool activated{false}, runtimeReady{false}, failed{false}, hasPanel{false};
+    bool activated{false}, runtimeReady{false}, failed{false}, hasPanel{false}, isSystemPlugin{false};
     uint32_t loadState{GAKU_PLUGIN_STATE_NOT_FOUND};
     std::string dllFilename;
     std::string statusReason;
     bool hasMetadata{false};
+    bool hasRevision{false};
+    uint32_t revision{0};
     std::string originalAuthor;
     std::vector<std::string> maintainers;
     std::string subVersion;
@@ -114,12 +130,17 @@ struct DesktopPluginPanel {
     std::string license;
     std::string minLoaderVersion;
     std::vector<DesktopDependencyInfo> dependencies;
+    LocalizedReason statusReasonCode;
 };
 struct DesktopHostSnapshot {
     std::vector<DesktopPluginPanel> plugins;
     bool runtimeReady{false}, shuttingDown{false}, activated{false};
     std::vector<std::wstring> pluginFiles; // discovered DLL filenames, including disabled/rejected DLLs
     std::vector<std::wstring> auxiliaryFiles; // skipped auxiliary DLL filenames
+    uint32_t pluginConfigGeneration{0};
+    uint32_t pendingUpdateCount{0};
+    bool pendingCoreUpdater{false};
+    std::string pendingUpdateSummary;
 };
 // Non-blocking copies and selected-panel dispatch; UI never borrows the list.
 bool SnapshotDesktopHost(DesktopHostSnapshot& output);
@@ -150,6 +171,10 @@ void NotifyDiagnosticLogObservers(int32_t logType, int32_t logOption,
 bool CanShutdownOnCurrentThread();
 // Non-blocking snapshot for QuitGuard: never acquires callback/service gates.
 void LogShutdownProgress();
+
+using ExitRequesterFn = bool (*)();
+void SetExitRequester(ExitRequesterFn requester);
+void LaunchUpdaterIfArmed();
 
 void LogInfo(const char* fmt, ...);
 void LogWarn(const char* fmt, ...);

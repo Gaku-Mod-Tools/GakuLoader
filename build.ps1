@@ -29,9 +29,11 @@ if (-not (Test-Path $buildDir)) {
 $artifactDir = if ($Configuration -eq 'Release') { $buildDir } else { Join-Path $buildDir 'debug' }
 $builtDll = Join-Path $artifactDir 'version.dll'
 $builtPdb = Join-Path $artifactDir 'version.pdb'
+$builtUpdater = Join-Path $artifactDir 'GakuUpdater.exe'
 $builtLoader = Join-Path $artifactDir 'WebView2Loader.dll'
 $loaderSource = Join-Path $projectRoot 'deps\webview2\x64\WebView2Loader.dll'
 $projectFile = Join-Path $projectRoot 'GakuLoader.vcxproj'
+$updaterProjectFile = Join-Path $projectRoot 'GakuUpdater.vcxproj'
 
 function Copy-Artifact {
     param([string]$Source, [string]$Destination)
@@ -85,6 +87,28 @@ Copy-Item -LiteralPath $loaderSource -Destination $builtLoader -Force
 
 $dllSize = (Get-Item $builtDll).Length
 Write-Host "Successfully built: $builtDll ($dllSize bytes) via MSVC/$Configuration" -ForegroundColor Green
+
+Write-Host "Building GakuUpdater.exe with MSVC/$Configuration..." -ForegroundColor Cyan
+$updaterArgs = @(
+    $updaterProjectFile,
+    "/p:Configuration=$Configuration",
+    '/p:Platform=x64',
+    "/p:PlatformToolset=$($tools.PlatformToolset)",
+    "/p:VCToolsVersion=$($tools.Version)",
+    '/nologo',
+    '/verbosity:minimal',
+    '/m',
+    '/nodeReuse:false'
+)
+& $msbuild @updaterArgs
+if ($LASTEXITCODE -ne 0) {
+    throw "MSBuild failed for GakuUpdater.vcxproj with exit code $LASTEXITCODE"
+}
+if (-not (Test-Path $builtUpdater)) {
+    throw "Build reported success but $builtUpdater is missing."
+}
+$updaterSize = (Get-Item $builtUpdater).Length
+Write-Host "Successfully built: $builtUpdater ($updaterSize bytes) via MSVC/$Configuration" -ForegroundColor Green
 
 # ---------------------------------------------------------------------------
 # Candidate output copy if requested

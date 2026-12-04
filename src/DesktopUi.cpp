@@ -419,6 +419,7 @@ struct WebPanelState {
     bool hasFocus = false;
     uint64_t generation = 0;
     std::string diagnostic;
+    LocalizedReason diagnosticCode;
     RECT bounds{};
     bool hasBounds = false;
 };
@@ -940,49 +941,10 @@ void DrawLinkRow(const char* inspectSuffix, Key labelKey, const std::string& url
     if (ImGui::IsItemHovered()) ImGui::SetTooltip("%s", url.c_str());
     ImGui::PopID();
 }
-std::string FormatDependencyStatus(const DesktopDependencyInfo& dep, SemanticTone& outTone) {
-    std::string status;
-    if (dep.kind == GAKU_DEPENDENCY_CONFLICT) {
-        if (dep.satisfied) {
-            outTone = SemanticTone::Green;
-            status = T(Key::Satisfied);
-        } else {
-            outTone = SemanticTone::Red;
-            status = T(Key::ConflictState);
-            if (!dep.actualVersion.empty()) status += " (" + ManagerStrings::FormatVersion(dep.actualVersion) + ")";
-        }
-    } else if (dep.satisfied) {
-        outTone = dep.cycleDegraded ? SemanticTone::Amber : SemanticTone::Green;
-        status = T(Key::Satisfied);
-        if (!dep.actualVersion.empty()) status += " (" + ManagerStrings::FormatVersion(dep.actualVersion) + ")";
-    } else {
-        outTone = dep.kind == GAKU_DEPENDENCY_REQUIRED ? SemanticTone::Red : SemanticTone::Amber;
-        if (dep.targetState == GAKU_PLUGIN_STATE_DISABLED) {
-            status = T(Key::Disabled);
-        } else if (dep.targetState == GAKU_PLUGIN_STATE_NOT_FOUND) {
-            status = T(Key::Missing);
-        } else if (!dep.actualVersion.empty()) {
-            status = std::string(T(Key::Mismatch)) + " (" + ManagerStrings::FormatVersion(dep.actualVersion) + ")";
-        } else if (dep.targetState == GAKU_PLUGIN_STATE_DEPENDENCY_ERROR) {
-            status = T(Key::DependencyError);
-        } else if (dep.targetState == GAKU_PLUGIN_STATE_INCOMPATIBLE) {
-            status = T(Key::Incompatible);
-        } else if (dep.targetState == GAKU_PLUGIN_STATE_FAILED) {
-            status = T(Key::Failed);
-        } else {
-            status = T(Key::Missing);
-        }
-    }
-    if (dep.cycleDegraded) {
-        status += " [";
-        status += T(Key::CycleDegraded);
-        status += "]";
-    }
-    return status;
-}
 void DrawPluginDetails(const DesktopPluginPanel* plugin) {
+    ImGui::Separator();
     const float detailHeight = (std::max)(160.0f, ImGui::GetContentRegionAvail().y);
-    if (ImGui::BeginChild("##PluginDetails", ImVec2(0.0f, detailHeight), true)) {
+    if (ImGui::BeginChild("##PluginDetails", ImVec2(0.0f, detailHeight), false)) {
         InspectUiItem("details.Card", plugin ? plugin->id.c_str() : "");
         if (!plugin) {
             ImGui::TextWrapped("%s", T(Key::SelectPluginHint));
@@ -1022,8 +984,9 @@ void DrawPluginDetails(const DesktopPluginPanel* plugin) {
             const bool isErrorState = plugin->failed ||
                 plugin->loadState == GAKU_PLUGIN_STATE_DEPENDENCY_ERROR ||
                 plugin->loadState == GAKU_PLUGIN_STATE_INCOMPATIBLE;
-            if (isErrorState && (!plugin->statusReason.empty() || plugin->failed)) {
-                const char* message = !plugin->statusReason.empty() ? plugin->statusReason.c_str() : T(Key::FailedHelp);
+            if (isErrorState && (!plugin->statusReason.empty() || plugin->statusReasonCode.IsSet() || plugin->failed)) {
+                const std::string resolved = ManagerStrings::ResolveReason(plugin->statusReason, plugin->statusReasonCode);
+                const char* message = !resolved.empty() ? resolved.c_str() : T(Key::FailedHelp);
                 ImGui::Spacing();
                 ImGui::PushStyleColor(ImGuiCol_Text, SemanticColor(SemanticTone::Red));
                 ImGui::TextWrapped("%s", message);
@@ -1060,50 +1023,6 @@ void DrawPluginDetails(const DesktopPluginPanel* plugin) {
                 DrawLinkRow("Release", Key::ReleasePage, plugin->releaseUrl);
                 DrawLinkRow("Issues", Key::IssuesPage, plugin->issuesUrl);
             }
-
-            ImGui::Spacing();
-            ImGui::Separator();
-            ImGui::TextUnformatted(T(Key::Dependencies));
-            if (plugin->dependencies.empty()) {
-                ImGui::TextDisabled("%s", T(Key::NoDependencies));
-            } else if (ImGui::BeginTable("##PluginDeps", 4,
-                    ImGuiTableFlags_Borders | ImGuiTableFlags_RowBg | ImGuiTableFlags_SizingStretchProp)) {
-                ImGui::TableSetupColumn("", ImGuiTableColumnFlags_WidthStretch, 0.7f);
-                ImGui::TableSetupColumn(T(Key::Plugin), ImGuiTableColumnFlags_WidthStretch, 1.5f);
-                ImGui::TableSetupColumn(T(Key::Version), ImGuiTableColumnFlags_WidthStretch, 0.9f);
-                ImGui::TableSetupColumn(T(Key::State), ImGuiTableColumnFlags_WidthStretch, 1.2f);
-                ImGui::TableHeadersRow();
-                for (const auto& dep : plugin->dependencies) {
-                    ImGui::PushID(dep.pluginId.c_str());
-                    ImGui::TableNextRow();
-                    ImGui::TableNextColumn();
-                    const Key kindKey = dep.kind == GAKU_DEPENDENCY_CONFLICT ? Key::ConflictState :
-                        dep.kind == GAKU_DEPENDENCY_OPTIONAL ? Key::Optional : Key::Required;
-                    ImGui::TextUnformatted(T(kindKey));
-
-                    ImGui::TableNextColumn();
-                    if (!dep.displayName.empty() && dep.displayName != dep.pluginId) {
-                        ImGui::Text("%s (%s)", dep.displayName.c_str(), dep.pluginId.c_str());
-                    } else {
-                        ImGui::TextUnformatted(dep.pluginId.c_str());
-                    }
-
-                    ImGui::TableNextColumn();
-                    ImGui::TextUnformatted(dep.versionRange.empty() ? "*" : dep.versionRange.c_str());
-
-                    ImGui::TableNextColumn();
-                    SemanticTone depTone = SemanticTone::Green;
-                    const std::string depStatus = FormatDependencyStatus(dep, depTone);
-                    ImGui::PushStyleColor(ImGuiCol_Text, SemanticColor(depTone));
-                    ImGui::TextUnformatted(depStatus.c_str());
-                    ImGui::PopStyleColor();
-                    if (!dep.diagnostic.empty() && ImGui::IsItemHovered()) {
-                        ImGui::SetTooltip("%s", dep.diagnostic.c_str());
-                    }
-                    ImGui::PopID();
-                }
-                ImGui::EndTable();
-            }
         }
     } else {
         InspectUiItem("details.Card", plugin ? plugin->id.c_str() : "");
@@ -1111,7 +1030,6 @@ void DrawPluginDetails(const DesktopPluginPanel* plugin) {
     ImGui::EndChild();
 }
 void DrawPluginList(const DesktopHostSnapshot& snapshot) {
-    ImGui::TextWrapped("%s", T(Key::SummaryHelp));
     ImGui::Text("%s: %zu | %s: %s | %s", T(Key::Count), snapshot.plugins.size(), T(Key::Runtime),
         T(snapshot.runtimeReady ? Key::Ready : Key::Waiting), T(snapshot.shuttingDown ? Key::Stopping : Key::Running));
 
@@ -1359,10 +1277,12 @@ void DrawHotkeysPage() {
             ImGui::TableNextColumn();
             if (ImGui::SmallButton(T(Key::Edit))) BeginHotkeyEditor(row);
             InspectUiItem("hotkey.Edit");
+            ImGui::SameLine();
             if (ImGui::SmallButton(T(Key::Unbind))) g_managerAction = [row] {
                 g_saveFailed = Hotkeys::SetOverride(ConfigPath(), row.pluginId.c_str(), row.actionId.c_str(), 0, 0) != GAKU_OK;
             };
             InspectUiItem("hotkey.Unbind");
+            ImGui::SameLine();
             if (ImGui::SmallButton(T(Key::Reset))) g_managerAction = [row] {
                 g_saveFailed = Hotkeys::ResetOverride(ConfigPath(), row.pluginId.c_str(), row.actionId.c_str()) != GAKU_OK;
             };
@@ -1396,9 +1316,11 @@ void DrawSettingsPage(const DesktopHostSnapshot& snapshot) {
     struct PluginSetting { std::wstring filename; std::string label; bool enabled; };
     static std::vector<PluginSetting> plugins;
     static std::vector<std::wstring> knownFiles;
-    if (knownFiles != snapshot.pluginFiles && !g_managerAction) {
+    static uint32_t knownConfigGen = 0;
+    if ((knownFiles != snapshot.pluginFiles || knownConfigGen != snapshot.pluginConfigGeneration) && !g_managerAction) {
         const auto files = snapshot.pluginFiles;
-        g_managerAction = [files] {
+        const uint32_t gen = snapshot.pluginConfigGeneration;
+        g_managerAction = [files, gen] {
             plugins.clear();
             for (const auto& filename : files) {
                 const auto utf8 = std::filesystem::path(filename).u8string();
@@ -1406,6 +1328,7 @@ void DrawSettingsPage(const DesktopHostSnapshot& snapshot) {
                     ReadConfigFlag(ConfigPath(), L"plugins", filename.c_str(), true)});
             }
             knownFiles = files;
+            knownConfigGen = gen;
         };
     }
     ImGui::Spacing(); ImGui::Separator(); ImGui::TextUnformatted(T(Key::PluginEnable));
@@ -1471,6 +1394,13 @@ void DrawSettingsPage(const DesktopHostSnapshot& snapshot) {
                 }
                 ImGui::Unindent();
             }
+            if (matched->isSystemPlugin && !plugin.enabled) {
+                ImGui::Indent();
+                ImGui::PushStyleColor(ImGuiCol_Text, SemanticColor(SemanticTone::Amber));
+                ImGui::TextWrapped("%s", T(Key::SystemPluginDisableWarn));
+                ImGui::PopStyleColor();
+                ImGui::Unindent();
+            }
         }
     }
 }
@@ -1507,7 +1437,15 @@ void DrawHostShell(bool pluginGateHeld) {
             ImGui::EndMenu();
         }
         if (ImGui::BeginMenu(Label(Key::Plugins, "PluginsMenu").c_str())) {
+            bool hasSystemMenu = false;
             for (const auto& plugin : g_hostSnapshot.plugins) {
+                if (!plugin.isSystemPlugin) continue;
+                hasSystemMenu = true;
+                if (ImGui::MenuItem(plugin.name.c_str(), nullptr, g_selectedPlugin == plugin.id)) g_selectedPlugin = plugin.id;
+            }
+            if (hasSystemMenu) ImGui::Separator();
+            for (const auto& plugin : g_hostSnapshot.plugins) {
+                if (plugin.isSystemPlugin) continue;
                 if (ImGui::MenuItem(plugin.name.c_str(), nullptr, g_selectedPlugin == plugin.id)) g_selectedPlugin = plugin.id;
             }
             ImGui::EndMenu();
@@ -1519,9 +1457,23 @@ void DrawHostShell(bool pluginGateHeld) {
     ImGui::BeginChild("##PluginNavigation", ImVec2(navWidth, -footer), true);
     if (ImGui::Selectable(Label(Key::Manager, "ManagerNav").c_str(), g_selectedPlugin == kManagerPanel)) g_selectedPlugin = kManagerPanel;
     InspectUiItem("nav.Manager", g_selectedPlugin == kManagerPanel ? "selected" : "");
+    const bool hasSystemNav = std::any_of(g_hostSnapshot.plugins.begin(), g_hostSnapshot.plugins.end(),
+        [](const DesktopPluginPanel& p) { return p.isSystemPlugin; });
+    if (hasSystemNav) {
+        ImGui::Separator();
+        ImGui::TextUnformatted(T(Key::SystemPlugins));
+        for (const auto& plugin : g_hostSnapshot.plugins) {
+            if (!plugin.isSystemPlugin) continue;
+            ImGui::PushID(plugin.id.c_str());
+            if (ImGui::Selectable(plugin.name.c_str(), g_selectedPlugin == plugin.id)) g_selectedPlugin = plugin.id;
+            InspectUiItem(("nav." + plugin.id).c_str(), g_selectedPlugin == plugin.id ? "selected" : "");
+            ImGui::PopID();
+        }
+    }
     ImGui::Separator();
     ImGui::TextUnformatted(T(Key::Plugins));
     for (const auto& plugin : g_hostSnapshot.plugins) {
+        if (plugin.isSystemPlugin) continue;
         ImGui::PushID(plugin.id.c_str());
         if (ImGui::Selectable(plugin.name.c_str(), g_selectedPlugin == plugin.id)) g_selectedPlugin = plugin.id;
         InspectUiItem(("nav." + plugin.id).c_str(), g_selectedPlugin == plugin.id ? "selected" : "");
@@ -1595,21 +1547,23 @@ void DrawHostShell(bool pluginGateHeld) {
         ImGui::Text("%s  %s", selected->name.c_str(), ManagerStrings::FormatVersion(selected->version).c_str()); ImGui::Separator();
         if (selected->failed) {
             ImGui::TextWrapped("%s", T(Key::FailedHelp));
-            if (!selected->statusReason.empty()) {
+            const std::string resolvedReason = ManagerStrings::ResolveReason(selected->statusReason, selected->statusReasonCode);
+            if (!resolvedReason.empty()) {
                 ImGui::Spacing();
                 ImGui::PushStyleColor(ImGuiCol_Text, SemanticColor(SemanticTone::Red));
-                ImGui::TextWrapped("%s", selected->statusReason.c_str());
+                ImGui::TextWrapped("%s", resolvedReason.c_str());
                 ImGui::PopStyleColor();
             }
         } else if ((selected->loadState == GAKU_PLUGIN_STATE_DEPENDENCY_ERROR ||
                     selected->loadState == GAKU_PLUGIN_STATE_INCOMPATIBLE ||
                     selected->loadState == GAKU_PLUGIN_STATE_DISABLED) &&
-                   !selected->statusReason.empty()) {
+                   (!selected->statusReason.empty() || selected->statusReasonCode.IsSet())) {
+            const std::string resolvedReason = ManagerStrings::ResolveReason(selected->statusReason, selected->statusReasonCode);
             ImGui::TextWrapped("%s", T(PluginStateKey(*selected)));
             ImGui::Spacing();
             ImGui::PushStyleColor(ImGuiCol_Text, SemanticColor(
                 selected->loadState == GAKU_PLUGIN_STATE_DISABLED ? SemanticTone::Amber : SemanticTone::Red));
-            ImGui::TextWrapped("%s", selected->statusReason.c_str());
+            ImGui::TextWrapped("%s", resolvedReason.c_str());
             ImGui::PopStyleColor();
         } else if (!selected->hasPanel) ImGui::TextWrapped("%s", T(Key::NoPanel));
         else {
@@ -1628,9 +1582,11 @@ void DrawHostShell(bool pluginGateHeld) {
                 DrawSpinner(); ImGui::SameLine();
                 ImGui::TextUnformatted(T(Key::Waiting));
             }
-            if (webFailed && !activePanel->diagnostic.empty()) {
+            if (webFailed && (!activePanel->diagnostic.empty() || activePanel->diagnosticCode.IsSet())) {
+                const std::string resolvedDiag = ManagerStrings::ResolveReason(
+                    activePanel->diagnostic, activePanel->diagnosticCode);
                 ImGui::Spacing();
-                ImGui::TextWrapped("%s", activePanel->diagnostic.c_str());
+                ImGui::TextWrapped("%s", resolvedDiag.c_str());
             }
             static double lastSlowPanelReport = -1.0e9;
             if (panelElapsed >= 16.0 && panelStarted - lastSlowPanelReport >= 2000.0) {
@@ -1656,6 +1612,15 @@ void DrawHostShell(bool pluginGateHeld) {
     ImGui::EndChild();
     ImGui::Text("GakuLoader: %zu | Gakumas: %s", g_hostSnapshot.plugins.size(),
         T(g_hostSnapshot.shuttingDown ? Key::Stopping : g_hostSnapshot.runtimeReady ? Key::Ready : Key::Waiting));
+    if (g_hostSnapshot.pendingUpdateCount > 0) {
+        ImGui::SameLine();
+        ImGui::PushStyleColor(ImGuiCol_Text, SemanticColor(SemanticTone::Amber));
+        ImGui::Text("| %s (%u)", T(Key::PendingUpdatesBanner), g_hostSnapshot.pendingUpdateCount);
+        ImGui::PopStyleColor();
+        if (!g_hostSnapshot.pendingUpdateSummary.empty() && ImGui::IsItemHovered()) {
+            ImGui::SetTooltip("%s", g_hostSnapshot.pendingUpdateSummary.c_str());
+        }
+    }
     ImGui::End();
 }
 // Atlas rebuild, live appearance apply and deferred save. Runs under a
@@ -1971,15 +1936,22 @@ bool BindWebPanel(const std::string& pluginId) {
     }
     auto entry = std::make_unique<WebPanelState>();
     entry->pluginId = pluginId;
-    auto failBind = [&](const std::string& diag) {
+    auto failBind = [&](const std::string& diag, const LocalizedReason& code = {}) {
         g_webviewDiag = diag;
         entry->bound = false;
         entry->failed = true;
         entry->diagnostic = diag;
+        entry->diagnosticCode = code;
         g_webPanels[pluginId] = std::move(entry);
         LogWarn("[DesktopUI] WebView2 plugin panel unavailable for %s; using ImGui content panel. %s",
             pluginId.c_str(), diag.c_str());
         return false;
+    };
+    auto failBindKey = [&](Key key, std::string arg0 = {}) {
+        LocalizedReason code{};
+        std::string diag;
+        ManagerStrings::SetLocalizedReason(diag, code, key, std::move(arg0));
+        return failBind(diag, code);
     };
     GakuWebPanelServiceV1 service{};
     if (QueryWebPanelService(pluginId.c_str(), &service) != GAKU_OK) return false;
@@ -1990,7 +1962,7 @@ bool BindWebPanel(const std::string& pluginId) {
         !assets.assetsDir || !*assets.assetsDir ||
         !assets.entryPath || !*assets.entryPath ||
         !assets.virtualHost || !*assets.virtualHost) {
-        return failBind("Web panel assets are unavailable (status " + std::to_string(assetStatus) + ").");
+        return failBindKey(Key::DiagWebPanelAssetsUnavailable, std::to_string(assetStatus));
     }
     const auto envConfig = BuildWebEnvironmentConfig();
     LogWebEnvironmentGpuAlignment(envConfig);
@@ -2002,14 +1974,14 @@ bool BindWebPanel(const std::string& pluginId) {
     panelConfig.uiScale = g_currentUiScale;
     panelConfig.theme = static_cast<uint32_t>(g_currentTheme);
     if (!panelConfig.assetsDir.is_absolute() || !WebView2Ui::IsValidPanelConfig(panelConfig)) {
-        return failBind("WebView2 panel assets configuration is invalid.");
+        return failBindKey(Key::DiagWebPanelConfigInvalid);
     }
     std::error_code ec;
     if (!std::filesystem::is_directory(panelConfig.assetsDir, ec) || ec) {
-        return failBind("Web panel assets directory is missing.");
+        return failBindKey(Key::DiagWebPanelAssetsDirMissing);
     }
     if (!std::filesystem::is_regular_file(panelConfig.assetsDir / panelConfig.entryPath, ec) || ec) {
-        return failBind("Web panel entry document is missing.");
+        return failBindKey(Key::DiagWebPanelEntryMissing);
     }
     const uint64_t generation = g_webPanelGeneration.fetch_add(1, std::memory_order_acq_rel) + 1;
     entry->generation = generation;
@@ -2378,11 +2350,16 @@ DWORD WorkerBody() {
     LogInfo("[DesktopUI] independent Win32/D3D11 control window ready hwnd=%p thread=%lu; no game presentation hooks", window, g_uiThread.load());
     bool wasRendering = false;
     bool webIdleSkipping = false;
+    bool wasWebViewActive = false;
     int webSettleFrames = 2;
     double lastWebTickMs = 0.0;
     double lastSnapshotPollMs = 0.0;
     std::string lastRenderedPlugin;
     constexpr double kWebPanelIdleTickMs = 100.0;
+    auto flushDwmComposition = [window]() {
+        RedrawWindow(window, nullptr, nullptr, RDW_INVALIDATE | RDW_UPDATENOW);
+        UpdateWindow(window);
+    };
 #if defined(GAKULOADER_DESKTOP_UI_TEST)
     const bool forceTestFrames = g_testHooks.beginCpuFrame != nullptr;
 #else
@@ -2412,18 +2389,21 @@ DWORD WorkerBody() {
         wasRendering = render;
         if (!render) {
             webIdleSkipping = false;
+            wasWebViewActive = false;
             webSettleFrames = 2;
             HideWebPanel();
         }
         bool forceImmediateWake = false;
         if (render) {
             const double nowMs = NowMs();
+            const bool selectedChangedAwayFromWeb = wasWebViewActive && (g_selectedPlugin != lastRenderedPlugin);
             bool needRenderFrame = true;
             if (g_webViewActive.load(std::memory_order_acquire) && !forceTestFrames) {
                 if (windowMessagePumped || g_resizeWidth || g_resizeHeight || g_fontsDirty ||
                     g_appearanceDirty || g_saveAppearance || g_managerAction ||
                     g_returnFocusToImGui || g_clipboardWritePending ||
-                    g_selectedPlugin != lastRenderedPlugin || g_fileDrop.DragActive()) {
+                    selectedChangedAwayFromWeb || g_fileDrop.DragActive()) {
+                    webIdleSkipping = false;
                     webSettleFrames = 2;
                 }
                 const WebPanelState* activePanel = !g_activeWebPanelId.empty() ? FindWebPanel(g_activeWebPanelId) : nullptr;
@@ -2435,14 +2415,18 @@ DWORD WorkerBody() {
                 if (panelNeedsFrame) {
                     webSettleFrames = (std::max)(webSettleFrames, 1);
                 }
-                needRenderFrame = becameVisible || (webSettleFrames > 0);
+                needRenderFrame = becameVisible || selectedChangedAwayFromWeb || (webSettleFrames > 0);
             } else {
                 webSettleFrames = 2;
+                if (wasWebViewActive) {
+                    webIdleSkipping = false;
+                    forceImmediateWake = true;
+                }
             }
 
             if (needRenderFrame) {
                 RefreshClipboard();
-                if (!RenderFrame(becameVisible || webIdleSkipping)) {
+                if (!RenderFrame(becameVisible || webIdleSkipping || selectedChangedAwayFromWeb)) {
                     LogWarn("[DesktopUI] control-window device lost; desktop stops, game rendering is untouched");
                     break;
                 }
@@ -2454,6 +2438,10 @@ DWORD WorkerBody() {
                     lastSnapshotPollMs = nowMs;
                 } else {
                     webSettleFrames = 2;
+                    if (wasWebViewActive || selectedChangedAwayFromWeb) {
+                        forceImmediateWake = true;
+                        flushDwmComposition();
+                    }
                 }
             } else {
                 // WebView2 owns the content region and composites independently; skip
@@ -2483,19 +2471,34 @@ DWORD WorkerBody() {
                     webIdleSkipping = false;
                     lastRenderedPlugin = g_selectedPlugin;
                     lastWebTickMs = nowMs;
+                    if (!g_webViewActive.load(std::memory_order_acquire)) {
+                        forceImmediateWake = true;
+                        flushDwmComposition();
+                    }
                 } else if (nowMs - lastWebTickMs >= kWebPanelIdleTickMs) {
                     lastWebTickMs = nowMs;
                     g_inCallback = true;
                     DispatchWebPanelTick(g_activeWebPanelId.c_str());
                     g_inCallback = false;
-                    if (!g_webViewActive.load(std::memory_order_acquire)) {
+                    if (!g_webViewActive.load(std::memory_order_acquire) || g_selectedPlugin != lastRenderedPlugin) {
+                        webIdleSkipping = false;
                         webSettleFrames = 2;
                         forceImmediateWake = true;
+                        RefreshClipboard();
+                        if (!RenderFrame(true)) {
+                            LogWarn("[DesktopUI] control-window device lost; desktop stops, game rendering is untouched");
+                            break;
+                        }
+                        lastRenderedPlugin = g_selectedPlugin;
+                        if (!g_webViewActive.load(std::memory_order_acquire)) {
+                            flushDwmComposition();
+                        }
                     }
                 }
             }
             SyncWebDropCatcher(window);
             FlushClipboard();
+            wasWebViewActive = g_webViewActive.load(std::memory_order_acquire);
         }
         // Modal dialogs run with every ImGui/callback scope unwound, including
         // when the controls were minimized after submitting the request.
