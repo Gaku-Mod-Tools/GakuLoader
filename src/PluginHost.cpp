@@ -9,6 +9,7 @@
 #include "Host.hpp"
 #include "HostContracts.hpp"
 #include "HostConfig.hpp"
+#include "LoaderVersion.h"
 #include "LogLevel.hpp"
 #include "ActorEntry.hpp"
 #include "CameraCoordinator.hpp"
@@ -1289,7 +1290,7 @@ GakuStatus GetHostInfo(uint32_t outputSize, GakuHostInfoV1* output) {
         std::lock_guard<std::mutex> lock(g_pluginRegistryMutex);
         info.pluginCount = static_cast<uint32_t>(g_pluginRegistry.size());
     }
-    CopyFixedString(info.loaderVersion, GAKU_LOADER_VERSION);
+    CopyFixedString(info.loaderVersion, GAKULOADER_VERSION_STRING);
     std::memcpy(output, &info, sizeof(info));
     return GAKU_OK;
 }
@@ -1395,7 +1396,7 @@ GakuStatus MgmtGetHostBuildInfo(uint32_t outputSize, GakuHostBuildInfoV1* output
         info.pendingUpdateCount = g_pendingUpdateCount;
     }
     info.updaterArmedOnExit = g_updaterArmedOnExit.load(std::memory_order_acquire) ? 1u : 0u;
-    CopyFixedString(info.loaderVersion, GAKU_LOADER_VERSION);
+    CopyFixedString(info.loaderVersion, GAKULOADER_VERSION_STRING);
     CopyFixedString(info.gameRoot, NarrowPathLocal(g_gameRootW));
     CopyFixedString(info.localRoot, NarrowPathLocal(g_localRootW));
     CopyFixedString(info.pluginsRoot, NarrowPathLocal(g_pluginsRootW));
@@ -1440,8 +1441,8 @@ GakuStatus MgmtSetPluginEnabled(const char* dllFilename, uint32_t enabled) {
     if (wideName.empty()) return GAKU_E_INVALID_ARGUMENT;
     {
         std::lock_guard<std::mutex> lock(g_mgmtMutex);
-        if (!WritePrivateProfileStringW(L"plugins", wideName.c_str(),
-                enabled != 0 ? L"true" : L"false", g_configPath.c_str())) {
+        if (!WriteConfigValue(g_configPath, L"plugins", wideName.c_str(),
+                enabled != 0 ? L"true" : L"false")) {
             return GAKU_E_INTERNAL;
         }
     }
@@ -2228,7 +2229,7 @@ void ActivatePlugins() {
 
     // Phase B: Dependency validation & topological ordering
     std::vector<std::string> resolveDiagnostics;
-    Metadata::ResolveAndSortPlugins(candidates, GAKU_LOADER_VERSION, resolveDiagnostics);
+    Metadata::ResolveAndSortPlugins(candidates, GAKULOADER_VERSION_STRING, resolveDiagnostics);
     for (const auto& diag : resolveDiagnostics) {
         HostLogWarn("[Dependencies] %s", diag.c_str());
     }

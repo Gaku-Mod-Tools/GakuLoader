@@ -1,6 +1,7 @@
 #include "DesktopAppearance.hpp"
 #include <array>
 #include <cstdio>
+#include <fstream>
 #include <stdexcept>
 
 using namespace GakuLoader::DesktopAppearance;
@@ -57,17 +58,20 @@ void TestPersistence() {
     Check(GetTempFileNameW(directory, L"gka", 0, filename) != 0, "temporary config");
     const std::filesystem::path path(filename);
     struct Cleanup { std::filesystem::path path; ~Cleanup() { std::error_code ec; std::filesystem::remove(path, ec); } } cleanup{path};
+    std::ofstream(path, std::ios::binary)
+        << "\xEF\xBB\xBF" "[appearance]\r\ntheme=AppleLight\r\nscale=150\r\nlanguage=ja\r\n";
+    GakuUiTheme restored = GAKU_UI_THEME_DARK;
+    float scale = 1.0f;
+    LoadAppearanceSettings(path, restored, scale);
+    Check(restored == GAKU_UI_THEME_APPLE_LIGHT && scale == 1.5f, "first appearance read with UTF-8 BOM");
     for (GakuUiTheme theme : {GAKU_UI_THEME_DARK, GAKU_UI_THEME_SAPPHIRE,
          GAKU_UI_THEME_PAPER_AND_INK, GAKU_UI_THEME_APPLE_LIGHT, GAKU_UI_THEME_APPLE_DARK}) {
-        SaveAppearanceSettings(path, theme, 1.25f);
-        GakuUiTheme restored = GAKU_UI_THEME_DARK;
-        float scale = 1.0f;
+        Check(SaveAppearanceSettings(path, theme, 1.25f), "committing theme and scale");
         LoadAppearanceSettings(path, restored, scale);
         Check(restored == theme && scale == 1.25f, "appearance config round-trip");
     }
+    Check(GakuLoader::ReadConfigValue(path, L"appearance", L"language") == L"ja", "appearance save preserves language");
     WritePrivateProfileStringW(L"appearance", L"theme", L"apple light", path.c_str());
-    GakuUiTheme restored = GAKU_UI_THEME_DARK;
-    float scale = 1.0f;
     LoadAppearanceSettings(path, restored, scale);
     Check(restored == GAKU_UI_THEME_APPLE_LIGHT, "case-insensitive friendly theme name");
 }
@@ -83,7 +87,7 @@ int main() {
         TestApplePalette(GAKU_UI_THEME_APPLE_DARK);
         TestPersistence();
         ImGui::DestroyContext();
-        std::puts("PASS: Apple palette contrast, DPI switching, config persistence and ABI layout");
+        std::puts("PASS: Apple palette contrast, DPI switching, UTF-8 BOM first read and config persistence, ABI layout");
         return 0;
     } catch (const std::exception& error) {
         std::fprintf(stderr, "FAIL: %s\n", error.what());

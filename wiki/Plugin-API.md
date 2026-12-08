@@ -158,7 +158,7 @@ GakuStatus GakuPlugin_QueryMetadata(
 | `localizedSummaryCount` / `localizedSummaries` | `uint32_t` / `const GakuPluginLocalizedTextV1*` | 多语言简介数组，每项含 `languageTag`（如 `"en"`、`"zh-Hans"`、`"zh-Hant"`、`"ja"`）与 `text`（`reserved1` 填 `0`） |
 | `repositoryUrl` / `releaseUrl` / `issuesUrl` | `const char*` | 项目仓库、发布页与问题反馈链接（`https://` 或 `http://`） |
 | `license` | `const char*` | SPDX 或许可证标识（如 `"MIT"`） |
-| `minLoaderVersion` | `const char*` | 最低宿主版本或 SemVer 范围（裸版本号如 `"1.1.0"` 表示 `>=1.1.0`；当前宿主版本宏为 `GAKU_LOADER_VERSION`） |
+| `minLoaderVersion` | `const char*` | 最低宿主版本或 SemVer 范围（裸版本号如 `"1.1.0"` 表示 `>=1.1.0`，由宿主按当前运行版本判断） |
 | `dependencyCount` / `dependencies` | `uint32_t` / `const GakuPluginDependencyV1*` | 依赖与冲突声明数组（`reserved2` 填 `0`） |
 | `auxiliaryDllCount` / `auxiliaryDlls` | `uint32_t` / `const char* const*` | 属于本插件的原生伴生 DLL 文件名数组（`reserved3` 填 `0`） |
 

@@ -5,6 +5,8 @@
 #include <cassert>
 #include <cstdio>
 #include <cstring>
+#include <fstream>
+#include <iterator>
 #include <thread>
 
 namespace {
@@ -23,6 +25,105 @@ void CheckValue(uint32_t expected) {
     assert(output.language.abiVersion == GAKU_LANGUAGE_VERSION && output.language.structSize == sizeof(output.language));
     assert(output.language.language == expected && output.language.reserved == 0);
     assert(service.getLanguage(sizeof(output.language), nullptr) == GAKU_E_INVALID_ARGUMENT);
+}
+
+std::string FileBytes(const std::filesystem::path& path) {
+    std::ifstream file(path, std::ios::binary);
+    return {std::istreambuf_iterator<char>(file), std::istreambuf_iterator<char>()};
+}
+
+void TestBomPersistence(const std::filesystem::path& root) {
+    using namespace GakuLoader;
+    const auto config = root / L"bom-legacy-settings.ini";
+    const std::string legacy = "\xEF\xBB\xBF"
+        "[appearance]\r\n; Original appearance\r\ntheme=AppleLight\r\nscale=125\r\n"
+        "language=ja\r\ncustom=日本語\r\n"
+        "[plugins]\r\noptional.dll=false\r\n"
+        "[Appearance]\r\n; Later save\r\nTHEME='PaperAndInk'\r\ntheme=Sapphire\r\nLANGUAGE=zh-Hant\r\nempty=\r\n"
+        "[host]\r\nconsole=true\r\n";
+    std::ofstream(config, std::ios::binary) << legacy;
+
+    LanguageSettings::Load(config);
+    CheckValue(GAKU_LANGUAGE_TRADITIONAL_CHINESE);
+    const auto [theme, scale] = ReadConfigValues(config, L"appearance", std::array{L"theme", L"scale"});
+    assert(theme == L"PaperAndInk" && scale == L"125");
+    assert(ReadConfigValue(config, L"appearance", L"custom") == L"日本語");
+    assert(ReadConfigValue(config, L"appearance", L"empty", L"missing").empty());
+    assert(ReadConfigValue(config, L"appearance", L"unknown", L"missing") == L"missing");
+    assert(FileBytes(config) == legacy);
+
+    // A failure on the second edit leaves the whole original file intact.
+    assert(!WriteConfigValues(config, L"appearance", {{L"theme", L"Dark"}, {nullptr, L"150"}}));
+    assert(FileBytes(config) == legacy);
+    const HANDLE held = CreateFileW(config.c_str(), GENERIC_READ, FILE_SHARE_READ | FILE_SHARE_WRITE,
+        nullptr, OPEN_EXISTING, 0, nullptr);
+    assert(held != INVALID_HANDLE_VALUE);
+    const bool replacedWhileHeld = LanguageSettings::Save(config, GAKU_LANGUAGE_ENGLISH);
+    CloseHandle(held);
+    assert(!replacedWhileHeld);
+    CheckValue(GAKU_LANGUAGE_TRADITIONAL_CHINESE);
+    assert(FileBytes(config) == legacy);
+
+    assert(LanguageSettings::Save(config, GAKU_LANGUAGE_SIMPLIFIED_CHINESE));
+    CheckValue(GAKU_LANGUAGE_SIMPLIFIED_CHINESE);
+    const auto repaired = FileBytes(config);
+    assert(repaired.starts_with("\xFF\xFE"));
+    assert((repaired.size() - 2) % sizeof(wchar_t) == 0);
+    std::wstring repairedText((repaired.size() - 2) / sizeof(wchar_t), L'\0');
+    std::memcpy(repairedText.data(), repaired.data() + 2, repaired.size() - 2);
+    assert(repairedText.find(L"[appearance]") != repairedText.npos);
+    assert(repairedText.find(L"[Appearance]") == repairedText.npos);
+    assert(repairedText.find(L"; Original appearance") != repairedText.npos);
+    assert(repairedText.find(L"; Later save") != repairedText.npos);
+    assert(repairedText.find(L"AppleLight") == repairedText.npos);
+    assert(ReadConfigValue(config, L"appearance", L"custom") == L"日本語");
+    assert(ReadConfigValue(config, L"appearance", L"theme") == L"PaperAndInk");
+    assert(ReadConfigValue(config, L"appearance", L"scale") == L"125");
+    assert(ReadConfigValue(config, L"appearance", L"language") == L"zh-Hans");
+    assert(ReadConfigFlag(config, L"host", L"console", false));
+    assert(!ReadConfigFlag(config, L"plugins", L"optional.dll", true));
+
+    const auto ordinary = root / L"ordinary-settings.ini";
+    std::ofstream(ordinary, std::ios::binary) << "[appearance]\r\nscale=100\r\nscale=125\r\n[plugins]\r\nempty=\r\n";
+    assert(ReadConfigValue(ordinary, L"appearance", L"scale") == L"100");
+    assert(WriteConfigValue(ordinary, L"appearance", L"scale", L"150"));
+    assert(ReadConfigValue(ordinary, L"appearance", L"scale") == L"150");
+    assert(ReadConfigValue(ordinary, L"plugins", L"empty", L"missing").empty());
+    assert(ReadConfigValue(ordinary, L"plugins", L"absent", L"missing") == L"missing");
+    assert(!FileBytes(ordinary).starts_with("\xFF\xFE"));
+}
+
+void TestConcurrentSaves(const std::filesystem::path& root) {
+    using namespace GakuLoader;
+    const auto config = root / L"concurrent-settings.ini";
+    const auto setAppearance = [&](bool alternate) {
+        return WriteConfigValues(config, L"appearance", {
+            {L"theme", alternate ? L"Sapphire" : L"AppleDark"},
+            {L"scale", alternate ? L"125" : L"175"}});
+    };
+    assert(setAppearance(false));
+    assert(WriteConfigValue(config, L"plugins", L"keep.dll", L"false"));
+    std::atomic_bool complete{false};
+    std::thread appearance([&] {
+        for (int i = 0; i < 16; ++i) assert(setAppearance(i % 2 != 0));
+        complete = true;
+    });
+    std::thread language([&] {
+        for (int i = 0; i < 16; ++i)
+            assert(LanguageSettings::Save(config, i % 2 != 0 ? GAKU_LANGUAGE_JAPANESE : GAKU_LANGUAGE_ENGLISH));
+    });
+    do {
+        const auto [theme, scale] = ReadConfigValues(config, L"appearance", std::array{L"theme", L"scale"});
+        assert((theme == L"Sapphire" && scale == L"125") || (theme == L"AppleDark" && scale == L"175"));
+        std::this_thread::yield();
+    } while (!complete.load());
+    appearance.join();
+    language.join();
+    assert(ReadConfigValue(config, L"appearance", L"theme") == L"Sapphire");
+    assert(ReadConfigValue(config, L"appearance", L"scale") == L"125");
+    assert(ReadConfigValue(config, L"appearance", L"language") == L"ja");
+    assert(!ReadConfigFlag(config, L"plugins", L"keep.dll", true));
+    CheckValue(GAKU_LANGUAGE_JAPANESE);
 }
 }
 
@@ -133,7 +234,10 @@ int wmain(int argc, wchar_t** argv) {
     reader.join();
     assert(samples.load() > 0);
     CheckValue(GAKU_LANGUAGE_JAPANESE);
+    TestBomPersistence(root);
+    TestConcurrentSaves(root);
     std::puts("PASS: four built-in UI languages; persistent/live service preference; system fallback; "
-        "case-insensitive tags; short output canaries; invalid/save-failure isolation; other host settings preserved; concurrent polling");
+        "case-insensitive tags; short output canaries; invalid/save-failure isolation; other host settings preserved; concurrent polling; "
+        "BOM first read and duplicate appearance migration; atomic saves and concurrent readers/writers");
     return 0;
 }

@@ -8,6 +8,7 @@
 
 #include "UpdateStaging.hpp"
 #include "UpdateCrypto.hpp"
+#include "HostConfig.hpp"
 
 #include <nlohmann/json.hpp>
 #include <windows.h>
@@ -478,9 +479,8 @@ void RollbackTransaction(
     }
     for (auto it = iniChanges.rbegin(); it != iniChanges.rend(); ++it) {
         if (!it->modified) continue;
-        WritePrivateProfileStringW(L"plugins", it->dllFilename.c_str(),
-            it->hadValue ? it->previousValue.c_str() : nullptr,
-            it->iniPath.c_str());
+        WriteConfigValue(it->iniPath, L"plugins", it->dllFilename.c_str(),
+            it->hadValue ? it->previousValue.c_str() : nullptr);
     }
 }
 
@@ -778,16 +778,15 @@ TransactionResult ExecuteTransaction(
         IniPrevState iniPrev;
         iniPrev.iniPath = configsDir / L"gakuloader.ini";
         iniPrev.dllFilename = WidenUtf8Local(op.iniPluginEnable->dllFilename);
-        wchar_t prevBuf[256]{};
         static constexpr const wchar_t* kMissingSentinel = L"__GAKU_INI_MISSING__";
-        GetPrivateProfileStringW(L"plugins", iniPrev.dllFilename.c_str(),
-            kMissingSentinel, prevBuf, static_cast<DWORD>(std::size(prevBuf)), iniPrev.iniPath.c_str());
-        if (std::wcscmp(prevBuf, kMissingSentinel) != 0) {
+        const auto previousValue = ReadConfigValue(iniPrev.iniPath, L"plugins", iniPrev.dllFilename.c_str(),
+            kMissingSentinel);
+        if (previousValue != kMissingSentinel) {
             iniPrev.hadValue = true;
-            iniPrev.previousValue = prevBuf;
+            iniPrev.previousValue = previousValue;
         }
-        if (!WritePrivateProfileStringW(L"plugins", iniPrev.dllFilename.c_str(),
-                op.iniPluginEnable->enabled ? L"true" : L"false", iniPrev.iniPath.c_str())) {
+        if (!WriteConfigValue(iniPrev.iniPath, L"plugins", iniPrev.dllFilename.c_str(),
+                op.iniPluginEnable->enabled ? L"true" : L"false")) {
             res.error = "Failed updating gakuloader.ini [plugins]";
             rollback();
             return res;
@@ -803,18 +802,16 @@ TransactionResult ExecuteTransaction(
             static constexpr const wchar_t* kMissingSentinel = L"__GAKU_INI_MISSING__";
             for (const auto& dll : op.iniPluginCleanup) {
                 const std::wstring wideDll = WidenUtf8Local(dll);
-                wchar_t prevBuf[256]{};
-                GetPrivateProfileStringW(L"plugins", wideDll.c_str(),
-                    kMissingSentinel, prevBuf, static_cast<DWORD>(std::size(prevBuf)), iniPath.c_str());
-                if (std::wcscmp(prevBuf, kMissingSentinel) == 0) {
+                const auto previousValue = ReadConfigValue(iniPath, L"plugins", wideDll.c_str(), kMissingSentinel);
+                if (previousValue == kMissingSentinel) {
                     continue;
                 }
-                if (!WritePrivateProfileStringW(L"plugins", wideDll.c_str(), nullptr, iniPath.c_str())) {
+                if (!WriteConfigValue(iniPath, L"plugins", wideDll.c_str(), nullptr)) {
                     res.error = "Failed cleaning up gakuloader.ini [plugins] entry: " + dll;
                     rollback();
                     return res;
                 }
-                iniChanges.push_back(IniPrevState{true, iniPath, wideDll, true, prevBuf});
+                iniChanges.push_back(IniPrevState{true, iniPath, wideDll, true, previousValue});
             }
         }
     }

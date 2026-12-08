@@ -251,7 +251,7 @@ ImGui::SetCurrentContext(static_cast<ImGuiContext*>(binding.imguiContext));
 [include/GakuPluginMetadata.h](../include/GakuPluginMetadata.h) 为 ABI v1 提供可选的插件元数据、SemVer 2.0.0 依赖声明与只读注册表扩展；未导出 `GakuPlugin_QueryMetadata` 的旧插件仍可正常加载。
 
 - **元数据导出 (`GakuPlugin_QueryMetadata`)**：紧跟 `GakuPlugin_Query` 在 loader lock 外调用一次。函数必须先校验 `requestedAbi == GAKU_METADATA_ABI_VERSION`、`output != NULL` 且 `outputSize >= sizeof(GakuPluginMetadataV1)`，再写入 `*output`；禁止在此初始化 IL2CPP、UI、Hook 或工作线程。`GakuPluginMetadataV1` 中的全部字符串指针与数组指针（`originalAuthor`、`maintainers`、`subVersion`、`releaseChannel`、`summary`、`localizedSummaries`、`repositoryUrl`、`releaseUrl`、`issuesUrl`、`license`、`minLoaderVersion`、`dependencies`、`auxiliaryDlls`）必须指向静态或模块生命周期存储，宿主会在 `activate()` 或 `FreeLibrary()` 之前完成深拷贝。`subVersion` 仅作展示标签（如 `"build.42"`），不参与 SemVer 比较。
-- **最低宿主版本 (`minLoaderVersion`)**：可填写单个版本号（如 `"1.1.0"`，裸版本号等价于 `>=1.1.0`）或 SemVer 2.0.0 范围表达式。宿主将其与当前 `GAKU_LOADER_VERSION` 比较；不满足时该插件标记为 `GAKU_PLUGIN_STATE_INCOMPATIBLE`，不会进入 `activate()`。
+- **最低宿主版本 (`minLoaderVersion`)**：可填写单个版本号（如 `"1.1.0"`，裸版本号等价于 `>=1.1.0`）或 SemVer 2.0.0 范围表达式。宿主按当前运行版本判断是否满足要求。不满足时将插件标记为 `GAKU_PLUGIN_STATE_INCOMPATIBLE`，跳过 `activate()`。
 - **SemVer 2.0.0 依赖边 (`GakuPluginDependencyV1`)**：支持 `versionRange`（如 `">0.2.0-beta.1"`、`">=1.0.0 <2.0.0"`、`^0.2.0`、`~0.2.1"`，以及 `"*"` / `NULL` / `""` 表示任意版本），`kind` 分为三类：
   - `GAKU_DEPENDENCY_REQUIRED`（`1`）：目标插件必须存在、未禁用、通过兼容性与依赖校验且满足 `versionRange`，否则本插件标记为 `GAKU_PLUGIN_STATE_DEPENDENCY_ERROR` 并跳过激活。
   - `GAKU_DEPENDENCY_OPTIONAL`（`2`）：若目标插件不存在或被禁用，本插件仍可激活；若目标插件存在且已启用，则需满足 `versionRange` 并优先在其之后激活。

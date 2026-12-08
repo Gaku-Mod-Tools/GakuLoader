@@ -10,9 +10,11 @@
 #include "GakuLanguage.h"
 #include "HostConfig.hpp"
 #include <atomic>
+#include <mutex>
 
 namespace GakuLoader::LanguageSettings {
 inline std::atomic_uint32_t g_language{GAKU_LANGUAGE_ENGLISH};
+inline std::mutex g_languageUpdate;
 inline const wchar_t* const kTags[] = {L"en", L"zh-Hans", L"zh-Hant", L"ja"};
 inline const char* const kNames[] = {"English", "简体中文", "繁體中文", "日本語"};
 inline uint32_t Current() { return g_language.load(std::memory_order_acquire); }
@@ -25,14 +27,16 @@ inline uint32_t SystemDefault() {
     return PRIMARYLANGID(language) == LANG_JAPANESE ? GAKU_LANGUAGE_JAPANESE : GAKU_LANGUAGE_ENGLISH;
 }
 inline void Load(const std::filesystem::path& path) {
+    const std::lock_guard lock(g_languageUpdate);
     const auto tag = ReadConfigValue(path, L"appearance", L"language");
     uint32_t language = SystemDefault();
     for (uint32_t i = 0; i < 4; ++i) if (lstrcmpiW(tag.c_str(), kTags[i]) == 0) language = i;
     g_language.store(language, std::memory_order_release);
 }
 inline bool Save(const std::filesystem::path& path, uint32_t language) {
+    const std::lock_guard lock(g_languageUpdate);
     if (language >= 4 || path.empty() ||
-        !WritePrivateProfileStringW(L"appearance", L"language", kTags[language], path.c_str())) return false;
+        !WriteConfigValue(path, L"appearance", L"language", kTags[language])) return false;
     g_language.store(language, std::memory_order_release);
     return true;
 }

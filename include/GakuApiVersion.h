@@ -16,9 +16,9 @@ extern "C" {
    Runtime ABI negotiation ALWAYS uses each service or descriptor struct's own
    abiVersion and structSize fields, never this header alone. */
 #define GAKU_LOADER_API_VERSION_MAJOR 0u
-#define GAKU_LOADER_API_VERSION_MINOR 1u
+#define GAKU_LOADER_API_VERSION_MINOR 2u
 #define GAKU_LOADER_API_VERSION_PATCH 0u
-#define GAKU_LOADER_API_VERSION_STRING "0.1.0"
+#define GAKU_LOADER_API_VERSION_STRING "0.2.0"
 
 /* Non-zero during 0.x Developer Preview releases. Before 1.0.0, any breaking
    change to a Preview or Experimental contract bumps both that service's
@@ -34,10 +34,11 @@ extern "C" {
         GAKU_LOADER_API_VERSION_MINOR, \
         GAKU_LOADER_API_VERSION_PATCH)
 
-/* Contract stability tiers in 0.1.0:
-   - Stable (v1): GakuPlugin.h, GakuPluginMetadata.h, GakuPaths.h, GakuLanguage.h,
+/* Contract stability tiers in 0.2.0:
+   - Stable (v1): GakuPlugin.h, GakuPluginMetadata.h (base-size ABI negotiation for
+     optional hasRevision/revision fields), GakuPaths.h, GakuLanguage.h,
      GakuLifecycle.h, GakuFileDrop.h, GakuProcessLifetimeHooks.h
-   - Developer Preview (v1): GakuCamera.h, GakuCameraAuthority.h
+   - Developer Preview (v1): GakuCamera.h, GakuCameraAuthority.h, GakuPluginManagement.h
    - Experimental (v1): GakuSharedHooks.h, GakuRenderCoordination.h, GakuWebPanel.h
    - Optional C++ Helper: GakuPaths.hpp */
 

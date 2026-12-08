@@ -1,5 +1,6 @@
 #include "GakuPluginMetadata.h"
 #include "GakuPluginManagement.h"
+#include "../src/LoaderVersion.h"
 #include <cstring>
 #include <string>
 #include <windows.h>
@@ -143,7 +144,7 @@ GakuStatus Activate(const GakuHostApi* host, void** state) {
         hostInfo.structSize != sizeof(GakuHostInfoV1) ||
         hostInfo.pluginAbiVersion != GAKU_ABI_VERSION ||
         hostInfo.pluginCount < 5u ||
-        std::strcmp(hostInfo.loaderVersion, GAKU_LOADER_VERSION) != 0) {
+        std::strcmp(hostInfo.loaderVersion, GAKULOADER_VERSION_STRING) != 0) {
         return GAKU_E_INTERNAL;
     }
 
@@ -331,7 +332,7 @@ GakuStatus Activate(const GakuHostApi* host, void** state) {
         buildInfo.abiVersion != GAKU_PLUGIN_MANAGEMENT_VERSION ||
         buildInfo.structSize != sizeof(GakuHostBuildInfoV1) ||
         buildInfo.pluginAbiVersion != GAKU_ABI_VERSION ||
-        std::strcmp(buildInfo.loaderVersion, GAKU_LOADER_VERSION) != 0 ||
+        std::strcmp(buildInfo.loaderVersion, GAKULOADER_VERSION_STRING) != 0 ||
         buildInfo.stagingRoot[0] == '\0' ||
         buildInfo.updaterPath[0] == '\0') {
         return GAKU_E_INTERNAL;

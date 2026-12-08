@@ -12,6 +12,7 @@
 #include <imgui.h>
 #include <windows.h>
 #include <algorithm>
+#include <array>
 #include <cmath>
 #include <string>
 
@@ -345,7 +346,7 @@ inline float GetWindowDpiScale(HWND window) {
 
 inline void LoadAppearanceSettings(const std::filesystem::path& configPath, GakuUiTheme& outTheme, float& outUiScale) {
     if (configPath.empty()) return;
-    const std::wstring themeStr = ReadConfigValue(configPath, L"appearance", L"theme");
+    const auto [themeStr, scaleStr] = ReadConfigValues(configPath, L"appearance", std::array{L"theme", L"scale"});
     if (lstrcmpiW(themeStr.c_str(), L"Sapphire") == 0) {
         outTheme = GAKU_UI_THEME_SAPPHIRE;
     } else if (lstrcmpiW(themeStr.c_str(), L"PaperAndInk") == 0 || lstrcmpiW(themeStr.c_str(), L"Paper & Ink") == 0) {
@@ -358,7 +359,6 @@ inline void LoadAppearanceSettings(const std::filesystem::path& configPath, Gaku
         outTheme = GAKU_UI_THEME_DARK;
     }
 
-    const std::wstring scaleStr = ReadConfigValue(configPath, L"appearance", L"scale");
     if (!scaleStr.empty()) {
         try {
             int scalePct = std::stoi(scaleStr);
@@ -381,9 +381,7 @@ inline bool SaveAppearanceSettings(const std::filesystem::path& configPath, Gaku
     wchar_t scaleBuf[16]{};
     _itow_s(scalePct, scaleBuf, 10);
 
-    const bool themeSaved = WritePrivateProfileStringW(L"appearance", L"theme", themeStr, configPath.c_str()) != FALSE;
-    const bool scaleSaved = WritePrivateProfileStringW(L"appearance", L"scale", scaleBuf, configPath.c_str()) != FALSE;
-    return themeSaved && scaleSaved;
+    return WriteConfigValues(configPath, L"appearance", {{L"theme", themeStr}, {L"scale", scaleBuf}});
 }
 
 } // namespace GakuLoader::DesktopAppearance

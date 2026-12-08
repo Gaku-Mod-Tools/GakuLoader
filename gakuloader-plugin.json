@@ -4,10 +4,6 @@
   "kind": "loader",
   "systemPlugin": false,
   "name": "GakuLoader",
-  "localizedNames": {
-    "zh-Hans": "GakuLoader 插件加载器",
-    "ja": "GakuLoader プラグインローダー"
-  },
   "summary": "Native x64 DLL plugin loader, F1 management overlay, and atomic self-updater for Gakumas PC.",
   "localizedSummaries": {
     "en": "Native x64 DLL plugin loader, F1 management overlay, and atomic self-updater for Gakumas PC.",

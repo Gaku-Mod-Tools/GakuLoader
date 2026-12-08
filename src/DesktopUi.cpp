@@ -11,6 +11,7 @@
 #include "DesktopAppearance.hpp"
 #include "DesktopFileDrop.hpp"
 #include "Host.hpp"
+#include "HostConfig.hpp"
 #include "Hotkeys.hpp"
 #include "DesktopFonts.hpp"
 #include "ManagerStrings.hpp"
@@ -1303,12 +1304,12 @@ void DrawSettingsPage(const DesktopHostSnapshot& snapshot) {
     ImGui::TextWrapped("%s", T(Key::NextStart)); ImGui::Spacing();
     ImGui::BeginDisabled(!loaded);
     if (ImGui::Checkbox(T(Key::Console), &console)) g_managerAction = [] {
-        g_saveFailed = !WritePrivateProfileStringW(L"host", L"console", console ? L"true" : L"false", ConfigPath().c_str());
+        g_saveFailed = !WriteConfigValue(ConfigPath(), L"host", L"console", console ? L"true" : L"false");
         if (g_saveFailed) console = !console;
     };
     InspectUiItem("settings.Console", console ? "true" : "false");
     if (ImGui::Checkbox(T(Key::Trace), &trace)) g_managerAction = [] {
-        g_saveFailed = !WritePrivateProfileStringW(L"diagnostics", L"trace", trace ? L"true" : L"false", ConfigPath().c_str());
+        g_saveFailed = !WriteConfigValue(ConfigPath(), L"diagnostics", L"trace", trace ? L"true" : L"false");
         if (g_saveFailed) trace = !trace;
     };
     InspectUiItem("settings.Trace", trace ? "true" : "false");
@@ -1355,8 +1356,8 @@ void DrawSettingsPage(const DesktopHostSnapshot& snapshot) {
         auto& plugin = plugins[i];
         if (ImGui::Checkbox(plugin.label.c_str(), &plugin.enabled)) g_managerAction = [i] {
             auto& value = plugins[i];
-            g_saveFailed = !WritePrivateProfileStringW(L"plugins", value.filename.c_str(),
-                value.enabled ? L"true" : L"false", ConfigPath().c_str());
+            g_saveFailed = !WriteConfigValue(ConfigPath(), L"plugins", value.filename.c_str(),
+                value.enabled ? L"true" : L"false");
             if (g_saveFailed) value.enabled = !value.enabled;
         };
         InspectUiItem("settings.Plugin", plugin.label.c_str());

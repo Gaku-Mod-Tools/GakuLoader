@@ -96,6 +96,7 @@
     <ClInclude Include="src\Host.hpp" />
     <ClInclude Include="src\HostConfig.hpp" />
     <ClInclude Include="src\HostContracts.hpp" />
+    <ClInclude Include="src\LoaderVersion.h" />
     <ClInclude Include="src\Proxy.hpp" />
     <ClInclude Include="src\Trace.hpp" />
     <ClInclude Include="src\Hotkeys.hpp" />

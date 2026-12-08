@@ -8,6 +8,7 @@
 
 #include "Hotkeys.hpp"
 #include "Host.hpp"
+#include "HostConfig.hpp"
 #include <windows.h>
 #include <algorithm>
 #include <map>
@@ -405,7 +406,7 @@ GakuStatus SetOverride(const std::filesystem::path& config, const char* pluginId
     const std::wstring key(qualified.begin(), qualified.end());
     const std::string combo = virtualKey ? ComboName(virtualKey, modifiers) : "";
     const std::wstring value(combo.begin(), combo.end());
-    if (!WritePrivateProfileStringW(L"hotkeys", key.c_str(), value.c_str(), config.c_str()))
+    if (!WriteConfigValue(config, L"hotkeys", key.c_str(), value.c_str()))
         return GAKU_E_INTERNAL;
     g_overrides[qualified] = {virtualKey, modifiers};
     for (auto& binding : g_bindings) {
@@ -430,7 +431,7 @@ GakuStatus ResetOverride(const std::filesystem::path& config, const char* plugin
     }
     if (!found) return GAKU_E_UNAVAILABLE;
     const std::wstring key(qualified.begin(), qualified.end());
-    if (!WritePrivateProfileStringW(L"hotkeys", key.c_str(), L"<default>", config.c_str()))
+    if (!WriteConfigValue(config, L"hotkeys", key.c_str(), L"<default>"))
         return GAKU_E_INTERNAL;
     g_overrides[qualified] = {0, 0, true};
     for (auto& binding : g_bindings) {
