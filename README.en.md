@@ -2,7 +2,7 @@
 
 # GakuLoader
 
-Documentation: [Wiki home](wiki/Home.md) · [Quickstart](docs/QUICKSTART.md) · [All chapters](wiki/_Sidebar.md) · [Contributing](CONTRIBUTING.md).
+Documentation: [Wiki home](wiki/Home.md) · [Quickstart](docs/QUICKSTART.en.md) · [All chapters](wiki/_Sidebar.md) · [Contributing](CONTRIBUTING.md).
 
 A lightweight native DLL loader for *Gakuen Idolmaster* (学園アイドルマスター, DMM PC version, Unity 6000.0.x IL2CPP x64). It injects into the game process by acting as a proxy `version.dll` in the game root directory, providing plugin loading, hotkey dispatching, Unity main-thread task scheduling, exclusive detour hook leases, and a standalone F1 debug window.
 

@@ -1,3 +1,5 @@
+**简体中文** | [English](QUICKSTART.en.md) | [日本語](QUICKSTART.ja.md)
+
 # 快速上手
 
 GakuLoader 是《Gakumas》的原生插件宿主：游戏根目录的 `version.dll` 转发系统版本 API，并负责插件生命周期。插件作者见 [插件开发指南](PLUGIN_DEVELOPMENT.md)。

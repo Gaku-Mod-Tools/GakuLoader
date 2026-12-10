@@ -2,7 +2,7 @@
 
 # GakuLoader
 
-ドキュメント：[Wiki ホーム](wiki/Home.md) · [クイックスタート](docs/QUICKSTART.md) · [全章ナビゲーション](wiki/_Sidebar.md) · [コントリビューションガイド](CONTRIBUTING.md)。
+ドキュメント：[Wiki ホーム](wiki/Home.md) · [クイックスタート](docs/QUICKSTART.ja.md) · [全章ナビゲーション](wiki/_Sidebar.md) · [コントリビューションガイド](CONTRIBUTING.md)。
 
 『学園アイドルマスター』（学マス / Gakumas）PC DMM版（Unity 6000.0.x IL2CPP x64）向けの軽量ネイティブDLLローダーです。ゲームルートディレクトリの `version.dll` をプロキシ（偽装）してプロセスに介入し、プラグインのロード、ホットキーのディスパッチ、Unityメインスレッドタスクのスケジューリング、排他Detour Hookリース、および独立したF1デバッグウィンドウを提供します。
 

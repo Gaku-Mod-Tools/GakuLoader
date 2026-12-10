@@ -10,6 +10,12 @@
     "zh-Hans": "面向《学园偶像大师》PC 版的原生 x64 DLL 插件加载器、F1 管理面板与原子自更新宿主。",
     "ja": "学園アイドルマスター PC 版向けのネイティブ x64 DLL プラグインローダー、F1 管理オーバーレイおよびアトミック自己更新ホスト。"
   },
+  "localizedReadmes": {
+    "zh-CN": "README.md",
+    "en": "README.en.md",
+    "ja": "README.ja.md",
+    "default": "README.md"
+  },
   "authors": [
     "crested-ezios"
   ],

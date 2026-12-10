@@ -1,3 +1,5 @@
+**简体中文** | [English](README.en.md) | [日本語](README.ja.md)
+
 # GakuLoader 使用与开发文档
 
 第一次使用先看[快速上手](QUICKSTART.md)，插件作者先看[插件开发指南](PLUGIN_DEVELOPMENT.md)。
