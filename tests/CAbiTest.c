@@ -9,6 +9,7 @@
 #include "GakuCamera.h"
 #include "GakuCameraAuthority.h"
 #include "GakuRenderCoordination.h"
+#include "GakuShadowPass.h"
 #include <stddef.h>
 _Static_assert(offsetof(GakuHostApi, abiVersion) == 0, "version must be first");
 _Static_assert(offsetof(GakuHostApi, structSize) == sizeof(uint32_t), "size must be second");
@@ -198,6 +199,16 @@ _Static_assert(offsetof(GakuCameraAuthorityServiceV1, getSnapshot) == 72, "autho
 _Static_assert(GAKU_RENDER_COORDINATION_VERSION == 1u, "render coordination abi version");
 _Static_assert(sizeof(GakuRenderCoordinationCallbacksV1) == 64, "render coord callbacks v1 layout");
 _Static_assert(sizeof(GakuRenderCoordinationServiceV1) == 72, "render coord service v1 layout");
+
+_Static_assert(GAKU_SHADOW_PASS_VERSION == 1u, "shadow pass abi version");
+_Static_assert(sizeof(GakuShadowPassCallbacksV1) == 32, "shadow pass callbacks v1 layout");
+_Static_assert(offsetof(GakuShadowPassCallbacksV1, userData) == 8, "shadow pass userData");
+_Static_assert(offsetof(GakuShadowPassCallbacksV1, onBeforeAddRenderPasses) == 16, "shadow pass onBeforeAddRenderPasses");
+_Static_assert(offsetof(GakuShadowPassCallbacksV1, onAfterAddRenderPasses) == 24, "shadow pass onAfterAddRenderPasses");
+_Static_assert(sizeof(GakuShadowPassServiceV1) == 32, "shadow pass service v1 layout");
+_Static_assert(offsetof(GakuShadowPassServiceV1, context) == 8, "shadow pass service context");
+_Static_assert(offsetof(GakuShadowPassServiceV1, registerObserver) == 16, "shadow pass service registerObserver");
+_Static_assert(offsetof(GakuShadowPassServiceV1, unregisterObserver) == 24, "shadow pass service unregisterObserver");
 
 _Static_assert(GAKU_PLUGIN_ROLE_ABI_VERSION == 1u, "plugin role abi version");
 _Static_assert(GAKU_PLUGIN_ROLE_STANDARD == 0u && GAKU_PLUGIN_ROLE_SYSTEM == 1u, "stable plugin roles");

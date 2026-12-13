@@ -2398,6 +2398,7 @@ DWORD WorkerBody() {
         if (render) {
             const double nowMs = NowMs();
             const bool selectedChangedAwayFromWeb = wasWebViewActive && (g_selectedPlugin != lastRenderedPlugin);
+            const bool resetGap = becameVisible || webIdleSkipping || selectedChangedAwayFromWeb;
             bool needRenderFrame = true;
             if (g_webViewActive.load(std::memory_order_acquire) && !forceTestFrames) {
                 if (windowMessagePumped || g_resizeWidth || g_resizeHeight || g_fontsDirty ||
@@ -2427,7 +2428,7 @@ DWORD WorkerBody() {
 
             if (needRenderFrame) {
                 RefreshClipboard();
-                if (!RenderFrame(becameVisible || webIdleSkipping || selectedChangedAwayFromWeb)) {
+                if (!RenderFrame(resetGap)) {
                     LogWarn("[DesktopUI] control-window device lost; desktop stops, game rendering is untouched");
                     break;
                 }
