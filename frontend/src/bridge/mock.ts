@@ -55,6 +55,7 @@ export class MockBridgeClient implements BridgeClient {
 
   private snapshot: HostSnapshot = {
     available: true,
+    loaderVersion: '1.2.2',
     runtimeReady: true,
     shuttingDown: false,
     activated: true,

@@ -5,6 +5,7 @@
 #include "Hotkeys.hpp"
 #include "LanguageSettings.hpp"
 #include "WebView2Ui.hpp"
+#include "LoaderVersion.h"
 #include "GakuWebPanel.h"
 #include <windows.h>
 #include <d3d11.h>
@@ -386,6 +387,15 @@ int main(int argc, char** argv) {
             "spinner must follow the displayed state, including failed after runtime ready");
         Check(HasFresh("details.Card", "test.waiting") && HasFresh("pluginRow.test.waiting", "selected"),
             "details card did not default to the first plugin row");
+        Check(HasFresh("footer.Version", "v" GAKULOADER_VERSION_STRING),
+            "bottom-right loader version footer missing or mismatched");
+        {
+            std::lock_guard lock(itemMutex);
+            const auto& ver = items.at("footer.Version");
+            const auto& nav = items.at("nav.Manager");
+            Check(ver.left > nav.right && ver.bottom > nav.bottom,
+                "footer.Version must sit to the right and bottom of navigation");
+        }
         Check(rasterSize == 18 && bitmapScale == 1.0f, "initial font rasterization");
         Screenshot("plugin-list-dark.bmp");
 

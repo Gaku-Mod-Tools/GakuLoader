@@ -18,6 +18,7 @@
 #include "DxgiAdapter.hpp"
 #include "WebView2Ui.hpp"
 #include "ManagerBridge.hpp"
+#include "LoaderVersion.h"
 #include "GakuWebPanel.h"
 #include <windows.h>
 #include <shellapi.h>
@@ -1621,6 +1622,17 @@ void DrawHostShell(bool pluginGateHeld) {
         if (!g_hostSnapshot.pendingUpdateSummary.empty() && ImGui::IsItemHovered()) {
             ImGui::SetTooltip("%s", g_hostSnapshot.pendingUpdateSummary.c_str());
         }
+    }
+    {
+        const char* const versionText = "v" GAKULOADER_VERSION_STRING;
+        const float versionWidth = ImGui::CalcTextSize(versionText).x;
+        ImGui::SameLine();
+        const float avail = ImGui::GetContentRegionAvail().x;
+        if (avail > versionWidth) {
+            ImGui::SetCursorPosX(ImGui::GetCursorPosX() + (avail - versionWidth));
+        }
+        ImGui::TextDisabled("%s", versionText);
+        InspectUiItem("footer.Version", versionText);
     }
     ImGui::End();
 }

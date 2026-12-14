@@ -20,6 +20,7 @@ describe('App (mock bridge)', () => {
     // Seeded plugin appears in navigation and the plugin list table.
     expect(screen.getAllByText('GakuMotion').length).toBeGreaterThan(0)
     expect(screen.getAllByText('GakuLocalify').length).toBeGreaterThan(0)
+    expect(screen.getByText('v1.2.2')).toBeInTheDocument()
   })
 
   it('switches to the Appearance tab and shows theme/scale/language controls', async () => {

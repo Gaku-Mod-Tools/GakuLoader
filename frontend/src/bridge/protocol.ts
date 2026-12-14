@@ -42,6 +42,7 @@ export interface PluginPanel {
 
 export interface HostSnapshot {
   available: boolean
+  loaderVersion?: string
   plugins: PluginPanel[]
   pluginFiles: string[]
   runtimeReady: boolean
