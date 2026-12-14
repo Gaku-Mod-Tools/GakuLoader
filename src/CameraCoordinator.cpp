@@ -1807,7 +1807,7 @@ namespace {
 
 struct ShadowObserverEntry {
     void* owner{nullptr};
-    GakuShadowPassCallbacksV1 callbacks{};
+    GakuShadowPassCallbacksV2 callbacks{};
 };
 
 std::mutex g_shadowMutex;
@@ -1851,10 +1851,10 @@ void PopShadowActiveCallback(void* owner, std::thread::id tid) noexcept {
     g_shadowCallbackCv.notify_all();
 }
 
-GakuStatus GAKU_CALL SpRegisterObserver(void* owner, const GakuShadowPassCallbacksV1* callbacks) {
+GakuStatus GAKU_CALL SpRegisterObserver(void* owner, const GakuShadowPassCallbacksV2* callbacks) {
     if (!owner || !callbacks) return GAKU_E_INVALID_ARGUMENT;
     if (callbacks->abiVersion != GAKU_SHADOW_PASS_VERSION) return GAKU_E_VERSION;
-    if (callbacks->structSize != sizeof(GakuShadowPassCallbacksV1)) return GAKU_E_SIZE;
+    if (callbacks->structSize < sizeof(GakuShadowPassCallbacksV2)) return GAKU_E_SIZE;
     if (!callbacks->onBeforeAddRenderPasses && !callbacks->onAfterAddRenderPasses) {
         return GAKU_E_INVALID_ARGUMENT;
     }
@@ -1927,9 +1927,11 @@ bool HasObservers() noexcept {
 }
 
 GakuStatus GetService(void* owner, uint32_t version, uint32_t size, void* output) {
-    const GakuShadowPassServiceV1 table{
+    if (!owner || !output) return GAKU_E_INVALID_ARGUMENT;
+    if (version != GAKU_SHADOW_PASS_VERSION) return GAKU_E_VERSION;
+    const GakuShadowPassServiceV2 table{
         GAKU_SHADOW_PASS_VERSION,
-        sizeof(GakuShadowPassServiceV1),
+        sizeof(GakuShadowPassServiceV2),
         owner,
         SpRegisterObserver,
         SpUnregisterObserver,

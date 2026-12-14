@@ -1372,19 +1372,25 @@ int wmain(int argc, wchar_t** argv) {
                 return GAKU_OK;
             });
 
-            GakuShadowPassServiceV1 spA{}, spB{};
+            GakuShadowPassServiceV2 spA{}, spB{};
+            assert(plugins[0].host.queryService(plugins[0].host.hostContext, GAKU_SERVICE_SHADOW_PASS,
+                1u, sizeof(spA), &spA) == GAKU_E_VERSION);
+            assert(spA.abiVersion == 0 && spA.registerObserver == nullptr);
+            assert(plugins[0].host.queryService(plugins[0].host.hostContext, GAKU_SERVICE_SHADOW_PASS,
+                GAKU_SHADOW_PASS_VERSION, sizeof(spA) - 1, &spA) == GAKU_E_SIZE);
             assert(plugins[0].host.queryService(plugins[0].host.hostContext, GAKU_SERVICE_SHADOW_PASS,
                 GAKU_SHADOW_PASS_VERSION, sizeof(spA), &spA) == GAKU_OK);
+            assert(spA.abiVersion == GAKU_SHADOW_PASS_VERSION && spA.structSize == sizeof(GakuShadowPassServiceV2));
             assert(plugins[0].host.queryService(ownerB, GAKU_SERVICE_SHADOW_PASS,
                 GAKU_SHADOW_PASS_VERSION, sizeof(spB), &spB) == GAKU_OK);
             assert(s_spInstallCalls == 0); // querying the service does not hook eagerly
 
-            GakuShadowPassCallbacksV1 badSp{GAKU_SHADOW_PASS_VERSION, sizeof(GakuShadowPassCallbacksV1), nullptr, nullptr, nullptr};
+            GakuShadowPassCallbacksV2 badSp{GAKU_SHADOW_PASS_VERSION, sizeof(GakuShadowPassCallbacksV2), nullptr, nullptr, nullptr};
             assert(spA.registerObserver(spA.context, &badSp) == GAKU_E_INVALID_ARGUMENT);
             assert(s_spInstallCalls == 0);
 
-            GakuShadowPassCallbacksV1 cbA{
-                GAKU_SHADOW_PASS_VERSION, sizeof(GakuShadowPassCallbacksV1), reinterpret_cast<void*>(0x11),
+            GakuShadowPassCallbacksV2 cbA{
+                GAKU_SHADOW_PASS_VERSION, sizeof(GakuShadowPassCallbacksV2), reinterpret_cast<void*>(0x11),
                 [](void* ud, void*, void*, void*, uint8_t* outBypass) {
                     assert(ud == reinterpret_cast<void*>(0x11));
                     assert(outBypass && *outBypass == 0);
@@ -1398,8 +1404,8 @@ int wmain(int argc, wchar_t** argv) {
                     s_spEvents.push_back("after.A");
                 }
             };
-            GakuShadowPassCallbacksV1 cbB{
-                GAKU_SHADOW_PASS_VERSION, sizeof(GakuShadowPassCallbacksV1), reinterpret_cast<void*>(0x22),
+            GakuShadowPassCallbacksV2 cbB{
+                GAKU_SHADOW_PASS_VERSION, sizeof(GakuShadowPassCallbacksV2), reinterpret_cast<void*>(0x22),
                 [](void* ud, void*, void*, void*, uint8_t* outBypass) {
                     assert(ud == reinterpret_cast<void*>(0x22));
                     assert(outBypass);
@@ -1415,6 +1421,9 @@ int wmain(int argc, wchar_t** argv) {
             };
             badSp = cbA;
             badSp.abiVersion = GAKU_SHADOW_PASS_VERSION + 1;
+            assert(spA.registerObserver(spA.context, &badSp) == GAKU_E_VERSION);
+            badSp = cbA;
+            badSp.abiVersion = 1u;
             assert(spA.registerObserver(spA.context, &badSp) == GAKU_E_VERSION);
             badSp = cbA;
             badSp.structSize -= 1;
@@ -1464,8 +1473,8 @@ int wmain(int argc, wchar_t** argv) {
             struct MockShadowRenderData { int anchor{10}; int savedAnchor{0}; bool mutated{false}; };
             static int s_mutatorBeforeSawBypass = -1;
             static int s_mutatorAfterSawBypass = -1;
-            GakuShadowPassCallbacksV1 mutatorCb{
-                GAKU_SHADOW_PASS_VERSION, sizeof(GakuShadowPassCallbacksV1), nullptr,
+            GakuShadowPassCallbacksV2 mutatorCb{
+                GAKU_SHADOW_PASS_VERSION, sizeof(GakuShadowPassCallbacksV2), nullptr,
                 [](void*, void*, void*, void* rdata, uint8_t* outBypass) {
                     auto* d = static_cast<MockShadowRenderData*>(rdata);
                     s_mutatorBeforeSawBypass = *outBypass;
@@ -1486,8 +1495,8 @@ int wmain(int argc, wchar_t** argv) {
                     s_spEvents.push_back("mutator.after");
                 }
             };
-            GakuShadowPassCallbacksV1 bypasserCb{
-                GAKU_SHADOW_PASS_VERSION, sizeof(GakuShadowPassCallbacksV1), nullptr,
+            GakuShadowPassCallbacksV2 bypasserCb{
+                GAKU_SHADOW_PASS_VERSION, sizeof(GakuShadowPassCallbacksV2), nullptr,
                 [](void*, void*, void*, void*, uint8_t* outBypass) {
                     *outBypass = 1;
                     s_spEvents.push_back("bypasser.before");

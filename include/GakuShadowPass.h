@@ -22,13 +22,15 @@ extern "C" {
 #endif
 
 /* Shared observer/bypass service for VL.Rendering.DrawActorShadowPass::AddRenderPasses.
-   Plugins observe or request pass bypass without acquiring competing exclusive MinHooks. */
+   Plugins observe or request pass bypass without acquiring competing exclusive MinHooks.
+   ABI v2 adds `bypassed` to `onAfterAddRenderPasses` and guarantees unconditional LIFO
+   after-cleanup for observers whose `onBeforeAddRenderPasses` ran (even when bypassed). */
 #define GAKU_SERVICE_SHADOW_PASS "gakuloader.shadow-pass"
-#define GAKU_SHADOW_PASS_VERSION 1u
+#define GAKU_SHADOW_PASS_VERSION 2u
 
-typedef struct GakuShadowPassCallbacksV1 {
+typedef struct GakuShadowPassCallbacksV2 {
     uint32_t abiVersion; /* GAKU_SHADOW_PASS_VERSION */
-    uint32_t structSize; /* sizeof(GakuShadowPassCallbacksV1) */
+    uint32_t structSize; /* sizeof(GakuShadowPassCallbacksV2) */
     void* userData;
     /* Invoked on the render/main thread before forwarding to the original AddRenderPasses.
        `outBypass` is shared across all observers in the pass (initialized to 0 before the
@@ -49,18 +51,18 @@ typedef struct GakuShadowPassCallbacksV1 {
         void* renderer,
         void* renderingData,
         uint8_t bypassed);
-} GakuShadowPassCallbacksV1;
+} GakuShadowPassCallbacksV2;
 
-typedef struct GakuShadowPassServiceV1 {
-    uint32_t abiVersion;
-    uint32_t structSize;
+typedef struct GakuShadowPassServiceV2 {
+    uint32_t abiVersion; /* GAKU_SHADOW_PASS_VERSION */
+    uint32_t structSize; /* sizeof(GakuShadowPassServiceV2) */
     void* context;
     /* Registers callbacks for the plugin represented by `context`. */
     GakuStatus (GAKU_CALL *registerObserver)(
         void* context,
-        const GakuShadowPassCallbacksV1* callbacks);
+        const GakuShadowPassCallbacksV2* callbacks);
     GakuStatus (GAKU_CALL *unregisterObserver)(void* context);
-} GakuShadowPassServiceV1;
+} GakuShadowPassServiceV2;
 
 #ifdef __cplusplus
 }
