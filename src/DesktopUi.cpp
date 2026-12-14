@@ -18,6 +18,7 @@
 #include "DxgiAdapter.hpp"
 #include "WebView2Ui.hpp"
 #include "ManagerBridge.hpp"
+#include "LoaderVersion.h"
 #include "GakuWebPanel.h"
 #include <windows.h>
 #include <shellapi.h>
@@ -1622,6 +1623,17 @@ void DrawHostShell(bool pluginGateHeld) {
             ImGui::SetTooltip("%s", g_hostSnapshot.pendingUpdateSummary.c_str());
         }
     }
+    {
+        const char* const versionText = "v" GAKULOADER_VERSION_STRING;
+        const float versionWidth = ImGui::CalcTextSize(versionText).x;
+        ImGui::SameLine();
+        const float avail = ImGui::GetContentRegionAvail().x;
+        if (avail > versionWidth) {
+            ImGui::SetCursorPosX(ImGui::GetCursorPosX() + (avail - versionWidth));
+        }
+        ImGui::TextDisabled("%s", versionText);
+        InspectUiItem("footer.Version", versionText);
+    }
     ImGui::End();
 }
 // Atlas rebuild, live appearance apply and deferred save. Runs under a
@@ -2398,6 +2410,7 @@ DWORD WorkerBody() {
         if (render) {
             const double nowMs = NowMs();
             const bool selectedChangedAwayFromWeb = wasWebViewActive && (g_selectedPlugin != lastRenderedPlugin);
+            const bool resetGap = becameVisible || webIdleSkipping || selectedChangedAwayFromWeb;
             bool needRenderFrame = true;
             if (g_webViewActive.load(std::memory_order_acquire) && !forceTestFrames) {
                 if (windowMessagePumped || g_resizeWidth || g_resizeHeight || g_fontsDirty ||
@@ -2427,7 +2440,7 @@ DWORD WorkerBody() {
 
             if (needRenderFrame) {
                 RefreshClipboard();
-                if (!RenderFrame(becameVisible || webIdleSkipping || selectedChangedAwayFromWeb)) {
+                if (!RenderFrame(resetGap)) {
                     LogWarn("[DesktopUI] control-window device lost; desktop stops, game rendering is untouched");
                     break;
                 }

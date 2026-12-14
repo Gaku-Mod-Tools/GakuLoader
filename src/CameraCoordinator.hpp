@@ -8,6 +8,7 @@
 #include "GakuCamera.h"
 #include "GakuCameraAuthority.h"
 #include "GakuRenderCoordination.h"
+#include "GakuShadowPass.h"
 #include <cstdint>
 #include <string>
 
@@ -92,3 +93,26 @@ void ResetForTest() noexcept;
 #endif
 
 } // namespace GakuLoader::RenderCoord
+
+namespace GakuLoader::ShadowPass {
+
+using EnsureHookFn = GakuStatus (*)();
+
+void BindHookInstaller(EnsureHookFn installer) noexcept;
+bool HasObservers() noexcept;
+GakuStatus GetService(void* owner, uint32_t version, uint32_t size, void* output);
+void RetireOwner(void* owner, const char* ownerId = nullptr);
+void Shutdown();
+
+void InvokeAddRenderPasses(
+    void* passSelf,
+    void* renderer,
+    void* renderingData,
+    void (*original)(void*, void*, void*, void*),
+    void* methodInfo) noexcept;
+
+#if defined(GAKULOADER_TEST_SEAMS)
+void ResetForTest() noexcept;
+#endif
+
+} // namespace GakuLoader::ShadowPass

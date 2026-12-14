@@ -170,6 +170,14 @@ namespace CameraRuntime {
 bool EnsureInstalled() { return false; }
 void Shutdown() {}
 }
+namespace ShadowPass {
+using EnsureHookFn = GakuStatus (*)();
+void BindHookInstaller(EnsureHookFn) noexcept {}
+bool HasObservers() noexcept { return false; }
+void InvokeAddRenderPasses(void*, void*, void*, void (*orig)(void*, void*, void*, void*), void* m) noexcept {
+    if (orig) orig(nullptr, nullptr, nullptr, m);
+}
+}
 }
 
 int main() {

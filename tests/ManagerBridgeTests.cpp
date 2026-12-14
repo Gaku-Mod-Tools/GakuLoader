@@ -12,6 +12,7 @@
 #include "HostConfig.hpp"
 #include "ManagerStrings.hpp"
 #include "PluginMetadata.hpp"
+#include "LoaderVersion.h"
 #include <windows.h>
 #include <algorithm>
 #include <cstdarg>
@@ -552,10 +553,12 @@ void TestBackendQueries(Backend& backend, StubHost& host) {
     Check(snapshot.contains("auxiliaryFiles") && snapshot["auxiliaryFiles"].is_array() &&
         snapshot["auxiliaryFiles"].size() == 1 && snapshot["auxiliaryFiles"][0] == "aux-helper.dll",
         "snapshot auxiliaryFiles");
+    Check(snapshot.value("loaderVersion", "") == GAKULOADER_VERSION_STRING, "snapshot loaderVersion");
 
     host.snapshotAvailable = false;
     const auto unavailable = CallOk(bridge, 101, "host.snapshot");
     Check(!unavailable.value("available", true), "unavailable snapshot reported");
+    Check(unavailable.value("loaderVersion", "") == GAKULOADER_VERSION_STRING, "unavailable snapshot loaderVersion");
     Check(unavailable["plugins"].empty() && unavailable["pluginFiles"].empty() &&
         unavailable["auxiliaryFiles"].empty(), "unavailable snapshot arrays empty");
     Check(!unavailable.value("shuttingDown", true), "unavailable snapshot not shutting down");

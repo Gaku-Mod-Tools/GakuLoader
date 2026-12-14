@@ -1800,3 +1800,264 @@ void ResetForTest() noexcept {
 #endif
 
 } // namespace GakuLoader::RenderCoord
+
+namespace GakuLoader::ShadowPass {
+
+namespace {
+
+struct ShadowObserverEntry {
+    void* owner{nullptr};
+    GakuShadowPassCallbacksV2 callbacks{};
+};
+
+std::mutex g_shadowMutex;
+std::condition_variable g_shadowCallbackCv;
+std::vector<ShadowObserverEntry> g_shadowObservers;
+std::vector<void*> g_shadowRetiredOwners;
+std::vector<std::pair<void*, std::thread::id>> g_shadowActiveCallbacks;
+EnsureHookFn g_shadowHookInstaller{nullptr};
+bool g_shadowHookInstalled{false};
+
+bool IsShadowOwnerRetiredLocked(void* owner) noexcept {
+    return std::find(g_shadowRetiredOwners.begin(), g_shadowRetiredOwners.end(), owner) != g_shadowRetiredOwners.end();
+}
+
+bool CheckShadowOwnerActivePreLock(void* owner) noexcept {
+    return owner && IsOwnerAccepting(owner);
+}
+
+bool CheckShadowOwnerActiveLocked(void* owner) noexcept {
+    return owner && !IsShuttingDown() && !IsShadowOwnerRetiredLocked(owner);
+}
+
+void WaitForForeignShadowCallbacksLocked(std::unique_lock<std::mutex>& lock, void* owner) {
+    const auto tid = std::this_thread::get_id();
+    g_shadowCallbackCv.wait(lock, [owner, tid] {
+        for (const auto& entry : g_shadowActiveCallbacks) {
+            if (entry.first == owner && entry.second != tid) return false;
+        }
+        return true;
+    });
+}
+
+void PopShadowActiveCallback(void* owner, std::thread::id tid) noexcept {
+    std::lock_guard<std::mutex> lock(g_shadowMutex);
+    for (auto it = g_shadowActiveCallbacks.begin(); it != g_shadowActiveCallbacks.end(); ++it) {
+        if (it->first == owner && it->second == tid) {
+            g_shadowActiveCallbacks.erase(it);
+            break;
+        }
+    }
+    g_shadowCallbackCv.notify_all();
+}
+
+GakuStatus GAKU_CALL SpRegisterObserver(void* owner, const GakuShadowPassCallbacksV2* callbacks) {
+    if (!owner || !callbacks) return GAKU_E_INVALID_ARGUMENT;
+    if (callbacks->abiVersion != GAKU_SHADOW_PASS_VERSION) return GAKU_E_VERSION;
+    if (callbacks->structSize < sizeof(GakuShadowPassCallbacksV2)) return GAKU_E_SIZE;
+    if (!callbacks->onBeforeAddRenderPasses && !callbacks->onAfterAddRenderPasses) {
+        return GAKU_E_INVALID_ARGUMENT;
+    }
+    if (!CheckShadowOwnerActivePreLock(owner)) return GAKU_E_SHUTTING_DOWN;
+
+    EnsureHookFn installer = nullptr;
+    {
+        std::lock_guard<std::mutex> lock(g_shadowMutex);
+        if (!CheckShadowOwnerActiveLocked(owner)) return GAKU_E_SHUTTING_DOWN;
+        if (!g_shadowHookInstalled) {
+            installer = g_shadowHookInstaller;
+        }
+    }
+
+    if (installer) {
+        const GakuStatus hookStatus = installer();
+        if (hookStatus != GAKU_OK) {
+            return hookStatus;
+        }
+    }
+
+    std::lock_guard<std::mutex> lock(g_shadowMutex);
+    if (!CheckShadowOwnerActiveLocked(owner)) return GAKU_E_SHUTTING_DOWN;
+    if (installer) {
+        g_shadowHookInstalled = true;
+    }
+    for (auto& obs : g_shadowObservers) {
+        if (obs.owner == owner) {
+            obs.callbacks = *callbacks;
+            return GAKU_OK;
+        }
+    }
+    ShadowObserverEntry entry{};
+    entry.owner = owner;
+    entry.callbacks = *callbacks;
+    g_shadowObservers.push_back(entry);
+    LogInfo("[ShadowPass] registered observer owner=%p (observers=%zu)", owner, g_shadowObservers.size());
+    return GAKU_OK;
+}
+
+GakuStatus GAKU_CALL SpUnregisterObserver(void* owner) {
+    if (!owner) return GAKU_E_INVALID_ARGUMENT;
+    if (!CheckShadowOwnerActivePreLock(owner)) return GAKU_E_SHUTTING_DOWN;
+    std::unique_lock<std::mutex> lock(g_shadowMutex);
+    if (!CheckShadowOwnerActiveLocked(owner)) return GAKU_E_SHUTTING_DOWN;
+    for (auto it = g_shadowObservers.begin(); it != g_shadowObservers.end(); ++it) {
+        if (it->owner == owner) {
+            g_shadowObservers.erase(it);
+            LogInfo("[ShadowPass] unregistered observer owner=%p (observers=%zu)", owner, g_shadowObservers.size());
+            WaitForForeignShadowCallbacksLocked(lock, owner);
+            return GAKU_OK;
+        }
+    }
+    return GAKU_E_UNAVAILABLE;
+}
+
+} // namespace
+
+void BindHookInstaller(EnsureHookFn installer) noexcept {
+    std::lock_guard<std::mutex> lock(g_shadowMutex);
+    g_shadowHookInstaller = installer;
+    if (!installer) {
+        g_shadowHookInstalled = false;
+    }
+}
+
+bool HasObservers() noexcept {
+    std::lock_guard<std::mutex> lock(g_shadowMutex);
+    return !g_shadowObservers.empty();
+}
+
+GakuStatus GetService(void* owner, uint32_t version, uint32_t size, void* output) {
+    if (!owner || !output) return GAKU_E_INVALID_ARGUMENT;
+    if (version != GAKU_SHADOW_PASS_VERSION) return GAKU_E_VERSION;
+    const GakuShadowPassServiceV2 table{
+        GAKU_SHADOW_PASS_VERSION,
+        sizeof(GakuShadowPassServiceV2),
+        owner,
+        SpRegisterObserver,
+        SpUnregisterObserver,
+    };
+    return CopyServiceTable(&table, sizeof(table), version, size, output);
+}
+
+void RetireOwner(void* owner, const char*) {
+    if (!owner) return;
+    std::unique_lock<std::mutex> lock(g_shadowMutex);
+    if (!IsShadowOwnerRetiredLocked(owner)) {
+        g_shadowRetiredOwners.push_back(owner);
+    }
+    std::erase_if(g_shadowObservers, [owner](const ShadowObserverEntry& e) { return e.owner == owner; });
+    WaitForForeignShadowCallbacksLocked(lock, owner);
+}
+
+void Shutdown() {
+    std::lock_guard<std::mutex> lock(g_shadowMutex);
+    g_shadowObservers.clear();
+    g_shadowRetiredOwners.clear();
+    g_shadowActiveCallbacks.clear();
+    g_shadowHookInstaller = nullptr;
+    g_shadowHookInstalled = false;
+    g_shadowCallbackCv.notify_all();
+}
+
+void InvokeAddRenderPasses(
+    void* passSelf,
+    void* renderer,
+    void* renderingData,
+    void (*original)(void*, void*, void*, void*),
+    void* methodInfo) noexcept {
+    std::vector<void*> owners;
+    bool fastForward = false;
+    {
+        std::lock_guard<std::mutex> lock(g_shadowMutex);
+        if (IsShuttingDown() || g_shadowObservers.empty()) {
+            fastForward = true;
+        } else {
+            owners.reserve(g_shadowObservers.size());
+            for (const auto& obs : g_shadowObservers) {
+                owners.push_back(obs.owner);
+            }
+        }
+    }
+    if (fastForward) {
+        if (original) original(passSelf, renderer, renderingData, methodInfo);
+        return;
+    }
+
+    uint8_t bypassed = 0;
+    std::vector<void*> enteredBefore;
+    enteredBefore.reserve(owners.size());
+    const auto tid = std::this_thread::get_id();
+    for (void* obsOwner : owners) {
+        void (GAKU_CALL *cb)(void*, void*, void*, void*, uint8_t*){nullptr};
+        void* userData{nullptr};
+        {
+            std::lock_guard<std::mutex> lock(g_shadowMutex);
+            if (IsShuttingDown() || IsShadowOwnerRetiredLocked(obsOwner)) continue;
+            for (const auto& obs : g_shadowObservers) {
+                if (obs.owner == obsOwner) {
+                    cb = obs.callbacks.onBeforeAddRenderPasses;
+                    userData = obs.callbacks.userData;
+                    if (cb) g_shadowActiveCallbacks.emplace_back(obsOwner, tid);
+                    break;
+                }
+            }
+        }
+        if (!cb) continue;
+        enteredBefore.push_back(obsOwner);
+        uint8_t passBypass = bypassed;
+        try {
+            cb(userData, passSelf, renderer, renderingData, &passBypass);
+        } catch (...) {
+            LogError("[ShadowPass] observer owner=%p threw in onBeforeAddRenderPasses", obsOwner);
+        }
+        PopShadowActiveCallback(obsOwner, tid);
+        if (passBypass != 0) {
+            bypassed = 1;
+        }
+    }
+
+    if (!bypassed) {
+        if (original) original(passSelf, renderer, renderingData, methodInfo);
+    }
+
+    for (size_t i = owners.size(); i-- > 0;) {
+        void* obsOwner = owners[i];
+        const bool ranBefore = std::find(enteredBefore.begin(), enteredBefore.end(), obsOwner) != enteredBefore.end();
+        if (bypassed && !ranBefore) continue;
+        void (GAKU_CALL *cb)(void*, void*, void*, void*, uint8_t){nullptr};
+        void* userData{nullptr};
+        {
+            std::lock_guard<std::mutex> lock(g_shadowMutex);
+            if (IsShuttingDown() || IsShadowOwnerRetiredLocked(obsOwner)) continue;
+            for (const auto& obs : g_shadowObservers) {
+                if (obs.owner == obsOwner) {
+                    cb = obs.callbacks.onAfterAddRenderPasses;
+                    userData = obs.callbacks.userData;
+                    if (cb) g_shadowActiveCallbacks.emplace_back(obsOwner, tid);
+                    break;
+                }
+            }
+        }
+        if (!cb) continue;
+        try {
+            cb(userData, passSelf, renderer, renderingData, bypassed);
+        } catch (...) {
+            LogError("[ShadowPass] observer owner=%p threw in onAfterAddRenderPasses", obsOwner);
+        }
+        PopShadowActiveCallback(obsOwner, tid);
+    }
+}
+
+#if defined(GAKULOADER_TEST_SEAMS)
+void ResetForTest() noexcept {
+    std::lock_guard<std::mutex> lock(g_shadowMutex);
+    g_shadowObservers.clear();
+    g_shadowRetiredOwners.clear();
+    g_shadowActiveCallbacks.clear();
+    g_shadowHookInstaller = nullptr;
+    g_shadowHookInstalled = false;
+    g_shadowCallbackCv.notify_all();
+}
+#endif
+
+} // namespace GakuLoader::ShadowPass

@@ -47,20 +47,38 @@ TestTargetFn persistentOriginal = nullptr;
 GAKU_NOINLINE int PersistentTarget(int value) { volatile int result = value + 1; return result; }
 int PersistentDetour(int value) { return persistentOriginal(value) + 20; }
 TestTargetFn batchOriginalA = nullptr, batchOriginalB = nullptr;
+TestTargetFn otherBatchOriginalA = nullptr, otherBatchOriginalB = nullptr;
+TestTargetFn reclaimOriginal = nullptr;
 GAKU_NOINLINE int BatchTargetA(int value) { volatile int result = value + 2; return result; }
 GAKU_NOINLINE int BatchTargetB(int value) { volatile int result = value + 3; return result; }
+GAKU_NOINLINE int ReclaimAfterRetireTarget(int value) { volatile int result = value + 17; return result; }
 int BatchDetourA(int value) {
     assert(batchOriginalA && batchOriginalB);
     return batchOriginalA(value) + batchOriginalB(value) + 100;
 }
 int BatchDetourB(int value) { return batchOriginalB(value) + 200; }
+int OtherBatchDetourA(int value) { return otherBatchOriginalA(value) + 30; }
+int OtherBatchDetourB(int value) { return otherBatchOriginalB(value) + 40; }
+int ReclaimDetour1(int value) { return reclaimOriginal(value) + 1000; }
+int ReclaimDetour2(int value) { return reclaimOriginal(value) + 2000; }
 TestTargetFn retainedOriginalA = nullptr, retainedOriginalB = nullptr, unpromotedOriginal = nullptr;
+TestTargetFn retireFailOriginal = nullptr;
+TestTargetFn batchRbQuarantineOrig = nullptr, batchRbCleanOrig = nullptr, batchRbFailOrig = nullptr;
 GAKU_NOINLINE int RetainedTargetA(int value) { volatile int result = value + 11; return result; }
 GAKU_NOINLINE int RetainedTargetB(int value) { volatile int result = value + 12; return result; }
 GAKU_NOINLINE int UnpromotedTarget(int value) { volatile int result = value + 13; return result; }
+GAKU_NOINLINE int RetireFailTarget(int value) { volatile int result = value + 19; return result; }
+GAKU_NOINLINE int BatchRollbackQuarantineTarget(int value) { volatile int result = value + 23; return result; }
+GAKU_NOINLINE int BatchRollbackCleanTarget(int value) { volatile int result = value + 29; return result; }
+GAKU_NOINLINE int BatchRollbackFailTarget(int value) { volatile int result = value + 31; return result; }
 int RetainedDetourA(int value) { return retainedOriginalA(value) + 300; }
 int RetainedDetourB(int value) { return retainedOriginalB(value) + 400; }
 int UnpromotedDetour(int value) { return unpromotedOriginal(value) + 500; }
+int RetireFailDetour1(int value) { return retireFailOriginal(value) + 3000; }
+int RetireFailDetour2(int value) { return retireFailOriginal(value) + 4000; }
+int BatchRollbackQuarantineDetour(int value) { return batchRbQuarantineOrig(value) + 5000; }
+int BatchRollbackCleanDetour(int value) { return batchRbCleanOrig(value) + 6000; }
+int BatchRollbackFailDetour(int value) { return batchRbFailOrig(value) + 7000; }
 void FirstEnabled(uint32_t count) {
     if (count == 1) {
         assert(batchOriginalA && batchOriginalB);
@@ -771,7 +789,18 @@ int wmain(int argc, wchar_t** argv) {
     assert(batchHooks.release(batchHooks.context, batch[0].target) == GAKU_OK);
     assert(batchHooks.release(batchHooks.context, batch[1].target) == GAKU_OK);
     const auto retainedA = batchOriginalA;
-    assert(otherHooks.acquireBatch(otherHooks.context, 2, batch) == GAKU_E_CONFLICT);
+    // Disabled hook leases (enabled=0) must be reclaimable by another plugin with
+    // different detours via the host relay slot without calling MH_RemoveHook.
+    GakuHookRequest otherBatch[] = {
+        {reinterpret_cast<void*>(&BatchTargetA), reinterpret_cast<void*>(&OtherBatchDetourA), reinterpret_cast<void**>(&otherBatchOriginalA)},
+        {reinterpret_cast<void*>(&BatchTargetB), reinterpret_cast<void*>(&OtherBatchDetourB), reinterpret_cast<void**>(&otherBatchOriginalB)}
+    };
+    assert(otherHooks.acquireBatch(otherHooks.context, 2, otherBatch) == GAKU_OK);
+    assert(otherBatchOriginalA == retainedA);
+    assert(BatchTargetA(4) == 36 && BatchTargetB(4) == 47);
+    assert(batchHooks.acquireBatch(batchHooks.context, 2, batch) == GAKU_E_CONFLICT);
+    assert(otherHooks.release(otherHooks.context, otherBatch[0].target) == GAKU_OK);
+    assert(otherHooks.release(otherHooks.context, otherBatch[1].target) == GAKU_OK);
     assert(batchOriginalA == retainedA && batchOriginalB(4) == 7);
     GakuLoader::FailHookEnableForTest(2);
     assert(batchHooks.acquireBatch(batchHooks.context, 2, batch) == GAKU_E_INTERNAL);
@@ -779,6 +808,34 @@ int wmain(int argc, wchar_t** argv) {
     assert(BatchTargetA(4) == 6 && BatchTargetB(4) == 7);
     assert(batchOriginalA == retainedA && batchOriginalA(4) == 6 && batchOriginalB(4) == 7);
     assert(batchHooks.acquireBatch(batchHooks.context, 2, batch) == GAKU_OK);
+    assert(BatchTargetA(4) == 113 && BatchTargetB(4) == 207);
+
+    // AcquireBatch enable failure + rollback disable failure:
+    // target 1 fails MH_DisableHook during rollback -> quarantined with pass-through to original;
+    // target 2 disables cleanly -> remains reclaimable; target 3 never enabled -> disarmed & reclaimable.
+    GakuHookRequest rbBatch[] = {
+        {reinterpret_cast<void*>(&BatchRollbackQuarantineTarget), reinterpret_cast<void*>(&BatchRollbackQuarantineDetour), reinterpret_cast<void**>(&batchRbQuarantineOrig)},
+        {reinterpret_cast<void*>(&BatchRollbackCleanTarget), reinterpret_cast<void*>(&BatchRollbackCleanDetour), reinterpret_cast<void**>(&batchRbCleanOrig)},
+        {reinterpret_cast<void*>(&BatchRollbackFailTarget), reinterpret_cast<void*>(&BatchRollbackFailDetour), reinterpret_cast<void**>(&batchRbFailOrig)}
+    };
+    GakuLoader::FailHookEnableForTest(3);
+    GakuLoader::FailHookDisableForTest(rbBatch[0].target);
+    assert(batchHooks.acquireBatch(batchHooks.context, 3, rbBatch) == GAKU_E_INTERNAL);
+    GakuLoader::FailHookEnableForTest(0);
+    GakuLoader::FailHookDisableForTest(nullptr);
+    assert(BatchRollbackQuarantineTarget(4) == 27); // pass-through to original despite failed disable
+    assert(BatchRollbackCleanTarget(4) == 33);
+    assert(BatchRollbackFailTarget(4) == 35);
+    TestTargetFn rbUnusedOrig = nullptr;
+    assert(batchHooks.acquire(batchHooks.context, rbBatch[0].target, rbBatch[0].detour,
+        reinterpret_cast<void**>(&rbUnusedOrig)) == GAKU_E_CONFLICT); // quarantined slot rejects re-acquire
+    assert(batchHooks.acquireBatch(batchHooks.context, 1, rbBatch) == GAKU_E_CONFLICT);
+    assert(batchHooks.acquire(batchHooks.context, rbBatch[1].target, rbBatch[1].detour,
+        reinterpret_cast<void**>(&batchRbCleanOrig)) == GAKU_OK); // cleanly rolled-back target is reclaimable
+    assert(BatchRollbackCleanTarget(4) == 6033);
+    assert(batchHooks.acquire(batchHooks.context, rbBatch[2].target, rbBatch[2].detour,
+        reinterpret_cast<void**>(&batchRbFailOrig)) == GAKU_OK); // unreached target is reclaimable
+    assert(BatchRollbackFailTarget(4) == 7035);
 
     // --- Optional process-lifetime protection leases -----------------------
     GakuProcessLifetimeHooksV1 retainA{}, retainB{};
@@ -919,6 +976,15 @@ int wmain(int argc, wchar_t** argv) {
     assert(entryB.unregisterEntry(entryB.context, GAKU_ACTOR_ENTRY_BEFORE) == GAKU_OK);
     assert(GakuLoader::ActorEntry::Count() == 1);
 
+    void* reclaimTarget = reinterpret_cast<void*>(&ReclaimAfterRetireTarget);
+    assert(otherHooks.acquire(otherHooks.context, reclaimTarget, reinterpret_cast<void*>(&ReclaimDetour1),
+        reinterpret_cast<void**>(&reclaimOriginal)) == GAKU_OK);
+    assert(ReclaimAfterRetireTarget(4) == 1021);
+    void* retireFailTarget = reinterpret_cast<void*>(&RetireFailTarget);
+    assert(otherHooks.acquire(otherHooks.context, retireFailTarget, reinterpret_cast<void*>(&RetireFailDetour1),
+        reinterpret_cast<void**>(&retireFailOriginal)) == GAKU_OK);
+    assert(RetireFailTarget(4) == 3023);
+
     // --- Registration vs owner retirement ----------------------------------
     // Retirement clears `accepting` and removes participants under the owner
     // lock. A registration that already passed the acceptance check must finish
@@ -934,11 +1000,13 @@ int wmain(int argc, wchar_t** argv) {
         registrationStatus = entryB.registerEntry(entryB.context, &late);
     });
     assert(WaitForSingleObject(g_registerPaused, 5000) == WAIT_OBJECT_0);
+    GakuLoader::FailHookDisableForTest(retireFailTarget);
     std::thread retireB([&] { GakuLoader::RetireOwnerForTest(plugins[1].host.hostContext); });
     Sleep(100); // a split check/insert lets the retire finish inside this pause
     SetEvent(g_registerResume);
     lateRegistration.join();
     retireB.join();
+    GakuLoader::FailHookDisableForTest(nullptr);
     assert(lifecycleB.isStopping(lifecycleB.context) && !lifecycleA.isStopping(lifecycleA.context));
     GakuLoader::SetActorEntryRegisterObserverForTest(nullptr);
     CloseHandle(g_registerPaused);
@@ -952,6 +1020,19 @@ int wmain(int argc, wchar_t** argv) {
     assert(GakuLoader::ActorEntry::Count() == 1); // no participant survived the retired owner
     assert(RetainedTargetA(4) == 315 && RetainedTargetB(4) == 416); // promoted hooks survive real owner retirement
     assert(UnpromotedTarget(4) == 17); // failed promotion was all-or-none
+    assert(ReclaimAfterRetireTarget(4) == 21); // non-promoted hook disabled on retire
+    assert(RetireFailTarget(4) == 23); // failed disable during retire quarantines slot with pass-through to original
+    TestTargetFn reclaimedOrig2 = nullptr;
+    assert(batchHooks.acquire(batchHooks.context, reclaimTarget, reinterpret_cast<void*>(&ReclaimDetour2),
+        reinterpret_cast<void**>(&reclaimedOrig2)) == GAKU_OK);
+    assert(reclaimedOrig2 == reclaimOriginal);
+    reclaimOriginal = reclaimedOrig2;
+    assert(ReclaimAfterRetireTarget(4) == 2021); // reclaimed by another owner with a different detour
+    TestTargetFn retireFailOrig2 = nullptr;
+    assert(batchHooks.acquire(batchHooks.context, retireFailTarget, reinterpret_cast<void*>(&RetireFailDetour2),
+        reinterpret_cast<void**>(&retireFailOrig2)) == GAKU_E_CONFLICT); // quarantined hook rejects re-acquire
+    assert(batchHooks.acquire(batchHooks.context, retainedTargets[0], reinterpret_cast<void*>(&ReclaimDetour2),
+        reinterpret_cast<void**>(&reclaimedOrig2)) == GAKU_E_CONFLICT); // processLifetime remains protected
     assert(retainB.retainOwnedHooks(retainB.context, 2, retainedTargets) == GAKU_E_SHUTTING_DOWN);
     assert(otherHooks.release(otherHooks.context, retainedTargets[0]) == GAKU_E_CONFLICT);
 
@@ -1088,15 +1169,17 @@ int wmain(int argc, wchar_t** argv) {
         };
         GakuLoader::CameraCoord::BindRuntimeOps(ops);
 
+        static int syntheticOwnerB = 0;
+        void* const ownerB = &syntheticOwnerB;
         GakuCameraServiceV1 camA{}, camB{};
         GakuCameraAuthorityServiceV1 authA{}, authB{};
         assert(plugins[0].host.queryService(plugins[0].host.hostContext, GAKU_SERVICE_CAMERA,
             GAKU_CAMERA_VERSION, sizeof(camA), &camA) == GAKU_OK);
-        assert(plugins[1].host.queryService(plugins[1].host.hostContext, GAKU_SERVICE_CAMERA,
+        assert(plugins[0].host.queryService(ownerB, GAKU_SERVICE_CAMERA,
             GAKU_CAMERA_VERSION, sizeof(camB), &camB) == GAKU_OK);
         assert(plugins[0].host.queryService(plugins[0].host.hostContext, GAKU_SERVICE_CAMERA_AUTHORITY,
             GAKU_CAMERA_AUTHORITY_VERSION, sizeof(authA), &authA) == GAKU_OK);
-        assert(plugins[1].host.queryService(plugins[1].host.hostContext, GAKU_SERVICE_CAMERA_AUTHORITY,
+        assert(plugins[0].host.queryService(ownerB, GAKU_SERVICE_CAMERA_AUTHORITY,
             GAKU_CAMERA_AUTHORITY_VERSION, sizeof(authB), &authB) == GAKU_OK);
 
         // Low-level unleased write works when no Authority Lease is active.
@@ -1209,7 +1292,7 @@ int wmain(int argc, wchar_t** argv) {
         GakuRenderCoordinationServiceV1 rcA{}, rcB{};
         assert(plugins[0].host.queryService(plugins[0].host.hostContext, GAKU_SERVICE_RENDER_COORDINATION,
             GAKU_RENDER_COORDINATION_VERSION, sizeof(rcA), &rcA) == GAKU_OK);
-        assert(plugins[1].host.queryService(plugins[1].host.hostContext, GAKU_SERVICE_RENDER_COORDINATION,
+        assert(plugins[0].host.queryService(ownerB, GAKU_SERVICE_RENDER_COORDINATION,
             GAKU_RENDER_COORDINATION_VERSION, sizeof(rcB), &rcB) == GAKU_OK);
         assert((rcA.getCapabilities(rcA.context) & GAKU_RENDER_COORD_CAP_CAMERA_ROLES) != 0);
         void* const mockLeftEye = reinterpret_cast<void*>(0xC003);
@@ -1265,9 +1348,215 @@ int wmain(int argc, wchar_t** argv) {
         assert(rcA.getCameraRole(rcA.context, mockLeftEye) == GAKU_CAMERA_ROLE_UNKNOWN);
         assert(rcA.unregisterObserver(rcA.context) == GAKU_OK);
 
+        // ShadowPass: lazy hook install, registration-order before with per-observer bypass,
+        // LIFO after when not bypassed, exception containment, unregister & RetireOwner cleanup.
+        {
+            GakuLoader::ShadowPass::ResetForTest();
+            static int s_spInstallCalls = 0;
+            static std::vector<std::string> s_spEvents;
+            static int s_spOrigCalls = 0;
+            static bool s_bypassA = false;
+            static bool s_bypassB = false;
+            static bool s_throwA = false;
+            static uint8_t s_seenBeforeBypassB = 0;
+            static uint8_t s_seenAfterBypassA = 0;
+            static uint8_t s_seenAfterBypassB = 0;
+            s_spInstallCalls = 0;
+            s_spOrigCalls = 0;
+            s_bypassA = s_bypassB = s_throwA = false;
+            s_seenBeforeBypassB = s_seenAfterBypassA = s_seenAfterBypassB = 0;
+            s_spEvents.clear();
+
+            GakuLoader::ShadowPass::BindHookInstaller([]() -> GakuStatus {
+                ++s_spInstallCalls;
+                return GAKU_OK;
+            });
+
+            GakuShadowPassServiceV2 spA{}, spB{};
+            assert(plugins[0].host.queryService(plugins[0].host.hostContext, GAKU_SERVICE_SHADOW_PASS,
+                1u, sizeof(spA), &spA) == GAKU_E_VERSION);
+            assert(spA.abiVersion == 0 && spA.registerObserver == nullptr);
+            assert(plugins[0].host.queryService(plugins[0].host.hostContext, GAKU_SERVICE_SHADOW_PASS,
+                GAKU_SHADOW_PASS_VERSION, sizeof(spA) - 1, &spA) == GAKU_E_SIZE);
+            assert(plugins[0].host.queryService(plugins[0].host.hostContext, GAKU_SERVICE_SHADOW_PASS,
+                GAKU_SHADOW_PASS_VERSION, sizeof(spA), &spA) == GAKU_OK);
+            assert(spA.abiVersion == GAKU_SHADOW_PASS_VERSION && spA.structSize == sizeof(GakuShadowPassServiceV2));
+            assert(plugins[0].host.queryService(ownerB, GAKU_SERVICE_SHADOW_PASS,
+                GAKU_SHADOW_PASS_VERSION, sizeof(spB), &spB) == GAKU_OK);
+            assert(s_spInstallCalls == 0); // querying the service does not hook eagerly
+
+            GakuShadowPassCallbacksV2 badSp{GAKU_SHADOW_PASS_VERSION, sizeof(GakuShadowPassCallbacksV2), nullptr, nullptr, nullptr};
+            assert(spA.registerObserver(spA.context, &badSp) == GAKU_E_INVALID_ARGUMENT);
+            assert(s_spInstallCalls == 0);
+
+            GakuShadowPassCallbacksV2 cbA{
+                GAKU_SHADOW_PASS_VERSION, sizeof(GakuShadowPassCallbacksV2), reinterpret_cast<void*>(0x11),
+                [](void* ud, void*, void*, void*, uint8_t* outBypass) {
+                    assert(ud == reinterpret_cast<void*>(0x11));
+                    assert(outBypass && *outBypass == 0);
+                    s_spEvents.push_back("before.A");
+                    if (s_throwA) throw 42;
+                    if (s_bypassA) *outBypass = 1;
+                },
+                [](void* ud, void*, void*, void*, uint8_t bypassed) {
+                    assert(ud == reinterpret_cast<void*>(0x11));
+                    s_seenAfterBypassA = bypassed;
+                    s_spEvents.push_back("after.A");
+                }
+            };
+            GakuShadowPassCallbacksV2 cbB{
+                GAKU_SHADOW_PASS_VERSION, sizeof(GakuShadowPassCallbacksV2), reinterpret_cast<void*>(0x22),
+                [](void* ud, void*, void*, void*, uint8_t* outBypass) {
+                    assert(ud == reinterpret_cast<void*>(0x22));
+                    assert(outBypass);
+                    s_seenBeforeBypassB = *outBypass;
+                    s_spEvents.push_back("before.B");
+                    if (s_bypassB) *outBypass = 1;
+                },
+                [](void* ud, void*, void*, void*, uint8_t bypassed) {
+                    assert(ud == reinterpret_cast<void*>(0x22));
+                    s_seenAfterBypassB = bypassed;
+                    s_spEvents.push_back("after.B");
+                }
+            };
+            badSp = cbA;
+            badSp.abiVersion = GAKU_SHADOW_PASS_VERSION + 1;
+            assert(spA.registerObserver(spA.context, &badSp) == GAKU_E_VERSION);
+            badSp = cbA;
+            badSp.abiVersion = 1u;
+            assert(spA.registerObserver(spA.context, &badSp) == GAKU_E_VERSION);
+            badSp = cbA;
+            badSp.structSize -= 1;
+            assert(spA.registerObserver(spA.context, &badSp) == GAKU_E_SIZE);
+
+            assert(spA.registerObserver(spA.context, &cbA) == GAKU_OK);
+            assert(s_spInstallCalls == 1); // lazy-installed on first observer
+            assert(spB.registerObserver(spB.context, &cbB) == GAKU_OK);
+            assert(s_spInstallCalls == 1); // installed once
+
+            auto mockOrig = [](void*, void*, void*, void*) {
+                ++s_spOrigCalls;
+                s_spEvents.push_back("orig");
+            };
+
+            // Normal pass: before in registration order, orig, after in LIFO order with bypassed=0
+            s_spEvents.clear(); s_spOrigCalls = 0;
+            GakuLoader::ShadowPass::InvokeAddRenderPasses(nullptr, nullptr, nullptr, mockOrig, nullptr);
+            assert(s_spOrigCalls == 1);
+            assert(s_seenBeforeBypassB == 0 && s_seenAfterBypassA == 0 && s_seenAfterBypassB == 0);
+            assert((s_spEvents == std::vector<std::string>{"before.A", "before.B", "orig", "after.B", "after.A"}));
+
+            // Bypass by A: B sees *outBypass==1; orig skipped; after runs unconditionally in LIFO order with bypassed=1
+            s_bypassA = true; s_spEvents.clear(); s_spOrigCalls = 0;
+            GakuLoader::ShadowPass::InvokeAddRenderPasses(nullptr, nullptr, nullptr, mockOrig, nullptr);
+            assert(s_spOrigCalls == 0);
+            assert(s_seenBeforeBypassB == 1 && s_seenAfterBypassA == 1 && s_seenAfterBypassB == 1);
+            assert((s_spEvents == std::vector<std::string>{"before.A", "before.B", "after.B", "after.A"}));
+            s_bypassA = false;
+
+            // Bypass by B: A and B run before; orig skipped; after runs unconditionally in LIFO order with bypassed=1
+            s_bypassB = true; s_spEvents.clear(); s_spOrigCalls = 0;
+            GakuLoader::ShadowPass::InvokeAddRenderPasses(nullptr, nullptr, nullptr, mockOrig, nullptr);
+            assert(s_spOrigCalls == 0);
+            assert(s_seenBeforeBypassB == 0 && s_seenAfterBypassA == 1 && s_seenAfterBypassB == 1);
+            assert((s_spEvents == std::vector<std::string>{"before.A", "before.B", "after.B", "after.A"}));
+            s_bypassB = false;
+
+            // Exception containment in A before
+            s_throwA = true; s_spEvents.clear(); s_spOrigCalls = 0;
+            GakuLoader::ShadowPass::InvokeAddRenderPasses(nullptr, nullptr, nullptr, mockOrig, nullptr);
+            assert(s_spOrigCalls == 1);
+            assert((s_spEvents == std::vector<std::string>{"before.A", "before.B", "orig", "after.B", "after.A"}));
+            s_throwA = false;
+
+            // Mutator + Bypasser state restoration in BOTH registration orders
+            struct MockShadowRenderData { int anchor{10}; int savedAnchor{0}; bool mutated{false}; };
+            static int s_mutatorBeforeSawBypass = -1;
+            static int s_mutatorAfterSawBypass = -1;
+            GakuShadowPassCallbacksV2 mutatorCb{
+                GAKU_SHADOW_PASS_VERSION, sizeof(GakuShadowPassCallbacksV2), nullptr,
+                [](void*, void*, void*, void* rdata, uint8_t* outBypass) {
+                    auto* d = static_cast<MockShadowRenderData*>(rdata);
+                    s_mutatorBeforeSawBypass = *outBypass;
+                    if (*outBypass == 0) {
+                        d->savedAnchor = d->anchor;
+                        d->anchor = 999;
+                        d->mutated = true;
+                    }
+                    s_spEvents.push_back("mutator.before");
+                },
+                [](void*, void*, void*, void* rdata, uint8_t bypassed) {
+                    auto* d = static_cast<MockShadowRenderData*>(rdata);
+                    s_mutatorAfterSawBypass = bypassed;
+                    if (d->mutated) {
+                        d->anchor = d->savedAnchor;
+                        d->mutated = false;
+                    }
+                    s_spEvents.push_back("mutator.after");
+                }
+            };
+            GakuShadowPassCallbacksV2 bypasserCb{
+                GAKU_SHADOW_PASS_VERSION, sizeof(GakuShadowPassCallbacksV2), nullptr,
+                [](void*, void*, void*, void*, uint8_t* outBypass) {
+                    *outBypass = 1;
+                    s_spEvents.push_back("bypasser.before");
+                },
+                [](void*, void*, void*, void*, uint8_t bypassed) {
+                    assert(bypassed == 1);
+                    s_spEvents.push_back("bypasser.after");
+                }
+            };
+
+            // Order 1: Mutator -> Bypasser (Mutator mutates, Bypasser bypasses, Mutator.after MUST restore!)
+            assert(spA.unregisterObserver(spA.context) == GAKU_OK);
+            assert(spB.unregisterObserver(spB.context) == GAKU_OK);
+            assert(spA.registerObserver(spA.context, &mutatorCb) == GAKU_OK);
+            assert(spB.registerObserver(spB.context, &bypasserCb) == GAKU_OK);
+            MockShadowRenderData rdata1{};
+            s_spEvents.clear(); s_spOrigCalls = 0;
+            s_mutatorBeforeSawBypass = s_mutatorAfterSawBypass = -1;
+            GakuLoader::ShadowPass::InvokeAddRenderPasses(nullptr, nullptr, &rdata1, mockOrig, nullptr);
+            assert(s_spOrigCalls == 0);
+            assert(s_mutatorBeforeSawBypass == 0 && s_mutatorAfterSawBypass == 1);
+            assert(rdata1.anchor == 10 && !rdata1.mutated);
+            assert((s_spEvents == std::vector<std::string>{"mutator.before", "bypasser.before", "bypasser.after", "mutator.after"}));
+
+            // Order 2: Bypasser -> Mutator (Mutator sees *outBypass==1 and skips mutation; after still runs with bypassed=1)
+            assert(spA.unregisterObserver(spA.context) == GAKU_OK);
+            assert(spB.unregisterObserver(spB.context) == GAKU_OK);
+            assert(spB.registerObserver(spB.context, &bypasserCb) == GAKU_OK);
+            assert(spA.registerObserver(spA.context, &mutatorCb) == GAKU_OK);
+            MockShadowRenderData rdata2{};
+            s_spEvents.clear(); s_spOrigCalls = 0;
+            s_mutatorBeforeSawBypass = s_mutatorAfterSawBypass = -1;
+            GakuLoader::ShadowPass::InvokeAddRenderPasses(nullptr, nullptr, &rdata2, mockOrig, nullptr);
+            assert(s_spOrigCalls == 0);
+            assert(s_mutatorBeforeSawBypass == 1 && s_mutatorAfterSawBypass == 1);
+            assert(rdata2.anchor == 10 && !rdata2.mutated);
+            assert((s_spEvents == std::vector<std::string>{"bypasser.before", "mutator.before", "mutator.after", "bypasser.after"}));
+
+            // Re-register cbA / cbB for unregister & RetireOwner cleanup test
+            assert(spA.registerObserver(spA.context, &cbA) == GAKU_OK);
+            assert(spB.registerObserver(spB.context, &cbB) == GAKU_OK);
+
+            // Unregister & RetireOwner cleanup
+            assert(spB.unregisterObserver(spB.context) == GAKU_OK);
+            assert(spB.unregisterObserver(spB.context) == GAKU_E_UNAVAILABLE);
+            assert(spB.registerObserver(spB.context, &cbB) == GAKU_OK);
+            GakuLoader::ShadowPass::RetireOwner(ownerB, "synthetic.b");
+            s_spEvents.clear(); s_spOrigCalls = 0;
+            GakuLoader::ShadowPass::InvokeAddRenderPasses(nullptr, nullptr, nullptr, mockOrig, nullptr);
+            assert(s_spOrigCalls == 1);
+            assert((s_spEvents == std::vector<std::string>{"before.A", "orig", "after.A"}));
+            GakuLoader::ShadowPass::ResetForTest();
+            // Keep one shadow-pass observer registered across Shutdown() to verify cleanup.
+            assert(spA.registerObserver(spA.context, &cbA) == GAKU_OK);
+            assert(GakuLoader::ShadowPass::HasObservers());
+        }
+
         // Batch A: retired owner cannot call cached camera or authority service tables.
-        GakuLoader::RenderCoord::RetireOwner(plugins[1].host.hostContext, "fixture.b");
-        GakuLoader::CameraCoord::RetireOwner(plugins[1].host.hostContext, "fixture.b");
+        GakuLoader::RenderCoord::RetireOwner(ownerB, "synthetic.b");
+        GakuLoader::CameraCoord::RetireOwner(ownerB, "synthetic.b");
         assert(camB.isReady(camB.context) == 0u);
         GakuCameraStateV1 st{};
         st.abiVersion = GAKU_CAMERA_VERSION;
@@ -1313,6 +1602,7 @@ int wmain(int argc, wchar_t** argv) {
     assert(GakuLoader::Hotkeys::Snapshot().empty()); // bindings retired with their owners
     assert(GakuLoader::ActorEntry::Count() == 0);    // participants retired with their owners
     assert(GakuLoader::RenderFrame::Count() == 0);   // render observers retired with their owners
+    assert(!GakuLoader::ShadowPass::HasObservers()); // shadow-pass observers retired on shutdown
     assert(a.taskCount == 1); // queued work canceled at shutdown
     assert(enqueue() == GAKU_E_SHUTTING_DOWN);
     assert(hook(2) == 5); // owner retirement disabled its hook without a global operation

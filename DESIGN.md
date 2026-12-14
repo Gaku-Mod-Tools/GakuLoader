@@ -26,7 +26,7 @@
 - 插件根面板必须 edge-to-edge 贴合 `##PluginContent`（外框圆角 `0px`），内部组件采用克制圆角（`0.375rem` / `4px–6px`），禁止大面积圆角、装饰渐变、发光与玻璃拟态。
 
 ### 2.3 四语本地化同步
-- 所有面向用户的插件界面（WebView2 与 ImGui）均须支持 **4 门语言**：`en`（0）、`zh-Hans`（1）、`zh-Hant`（2）、`ja`（3），通过 `gakuloader.language`（[GakuLanguage.h](../../GakuLoader-API/include/GakuLanguage.h) 或对应仓库 `include/GakuLanguage.h`）随宿主实时同步。
+- 所有面向用户的插件界面（WebView2 与 ImGui）均须支持 **4 门语言**：`en`（0）、`zh-Hans`（1）、`zh-Hant`（2）、`ja`（3），通过 `gakuloader.language`（[GakuLanguage.h](include/GakuLanguage.h) 或对应仓库 `include/GakuLanguage.h`）随宿主实时同步。
 - **插件不得在自身界面里维护独立的语言选择器**。
 
 ---

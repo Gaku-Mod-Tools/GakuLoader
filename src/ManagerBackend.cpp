@@ -12,6 +12,7 @@
 #include "ManagerStrings.hpp"
 #include "HostConfig.hpp"
 #include "PluginMetadata.hpp"
+#include "LoaderVersion.h"
 #include <windows.h>
 #include <algorithm>
 #include <cmath>
@@ -155,7 +156,8 @@ json Backend::SnapshotJson(const DesktopHostSnapshot& snapshot) const {
     for (const auto& file : snapshot.auxiliaryFiles) {
         auxFiles.push_back(Narrow(file));
     }
-    return json{{"available", true}, {"plugins", plugins}, {"pluginFiles", files},
+    return json{{"available", true}, {"loaderVersion", GAKULOADER_VERSION_STRING},
+        {"plugins", plugins}, {"pluginFiles", files},
         {"auxiliaryFiles", auxFiles}, {"runtimeReady", snapshot.runtimeReady},
         {"shuttingDown", snapshot.shuttingDown}, {"activated", snapshot.activated}};
 }
@@ -219,7 +221,8 @@ void Backend::RegisterHandlers() {
     b.Register("host.snapshot", [this](const json&) {
         DesktopHostSnapshot snapshot;
         if (!ctx_.snapshot || !ctx_.snapshot(snapshot))
-            return Result::Ok(json{{"available", false}, {"plugins", json::array()},
+            return Result::Ok(json{{"available", false}, {"loaderVersion", GAKULOADER_VERSION_STRING},
+                {"plugins", json::array()},
                 {"pluginFiles", json::array()}, {"auxiliaryFiles", json::array()},
                 {"runtimeReady", false}, {"shuttingDown", ctx_.shuttingDown && ctx_.shuttingDown()},
                 {"activated", false}});

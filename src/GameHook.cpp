@@ -24,6 +24,7 @@
 #include <cmath>
 #include <cwchar>
 #include <limits>
+#include <mutex>
 #include <string>
 
 namespace GakuLoader {
@@ -439,6 +440,47 @@ void EnsureRenderFrameHook() {
     GakuLoader::LogWarn("[RenderFrame] All render-frame hooks unavailable; post-render observers inactive");
 }
 
+// Lazy shared hook for VL.Rendering.DrawActorShadowPass::AddRenderPasses.
+// Installed only when the first gakuloader.shadow-pass observer registers.
+using AddRenderPassesFn = void (*)(void*, void*, void*, void*);
+AddRenderPassesFn s_origDrawActorShadowPassAddRenderPasses = nullptr;
+void* s_shadowPassTarget = nullptr;
+std::mutex s_shadowPassInstallMutex;
+
+void Detour_DrawActorShadowPass_AddRenderPasses(
+    void* passSelf, void* renderer, void* renderingData, void* methodInfo) {
+    ShadowPass::InvokeAddRenderPasses(
+        passSelf, renderer, renderingData, s_origDrawActorShadowPassAddRenderPasses, methodInfo);
+}
+
+GakuStatus EnsureShadowPassHook() {
+    std::lock_guard<std::mutex> lock(s_shadowPassInstallMutex);
+    if (s_shadowPassTarget && s_origDrawActorShadowPassAddRenderPasses) return GAKU_OK;
+    if (!g_installHooks.load(std::memory_order_acquire) || GakuLoader::HooksDisabledForDiagnosis()) {
+        return GAKU_E_UNAVAILABLE;
+    }
+    if (!il2cpp_domain_get || !il2cpp_domain_get()) {
+        return GAKU_E_UNAVAILABLE;
+    }
+    void* shadowPassClass = FindClassWithOptionalDll("vl-unity.Runtime", "VL.Rendering", "DrawActorShadowPass");
+    void* target = shadowPassClass ? FindMethodPointer(shadowPassClass, "AddRenderPasses", 2) : nullptr;
+    if (!target) {
+        GakuLoader::LogWarn("[ShadowPass] VL.Rendering.DrawActorShadowPass::AddRenderPasses unavailable");
+        return GAKU_E_UNAVAILABLE;
+    }
+    const auto status = AcquireHostHook(
+        target,
+        reinterpret_cast<void*>(&Detour_DrawActorShadowPass_AddRenderPasses),
+        reinterpret_cast<void**>(&s_origDrawActorShadowPassAddRenderPasses));
+    if (status == GAKU_OK) {
+        s_shadowPassTarget = target;
+        GakuLoader::LogInfo("[ShadowPass] Hooked VL.Rendering.DrawActorShadowPass::AddRenderPasses (%p)", target);
+        return GAKU_OK;
+    }
+    GakuLoader::LogWarn("[ShadowPass] Owned hook acquisition for DrawActorShadowPass::AddRenderPasses failed: %d", status);
+    return status;
+}
+
 // Per-actor driver for the same pump.
 using LateUpdateFn = void (*)(void*, void*);
 LateUpdateFn s_origLateUpdate = nullptr;
@@ -534,9 +576,23 @@ DWORD WINAPI WorkerLoop(LPVOID) {
     GakuLoader::LogInfo("[StartupTiming] runtime prerequisite ready uptime_ms=%llu thread=%lu domain=%p gc_thread=%p",
         Trace::UptimeMs(), GetCurrentThreadId(), domain, gcThread);
 
-    if (g_installHooks.load(std::memory_order_acquire) && !GakuLoader::HooksDisabledForDiagnosis() &&
-        CameraCoord::IsRequested()) {
-        CameraRuntime::EnsureInstalled();
+    if (g_installHooks.load(std::memory_order_acquire) && !GakuLoader::HooksDisabledForDiagnosis()) {
+        // Diagnostics are a policy of their own: a failure here is reported and
+        // never blocks plugins that were already activated.
+        // Install before NotifyRuntimeReady so plugins registering via
+        // GAKU_SERVICE_SHARED_HOOKS::registerLogObserver observe the active
+        // host lease instead of colliding on Internal_Log / Internal_LogException.
+        if (!InstallDiagnosticBoundary()) {
+            GakuLoader::LogWarn("[GameHook] diagnostic boundary unavailable; plugins keep running unfiltered");
+        }
+        if (CameraCoord::IsRequested()) {
+            CameraRuntime::EnsureInstalled();
+        }
+    }
+
+    ShadowPass::BindHookInstaller(&EnsureShadowPassHook);
+    if (ShadowPass::HasObservers()) {
+        (void)EnsureShadowPassHook();
     }
 
     // Distinct phase, distinct thread: plugins may resolve exports/metadata and
@@ -574,12 +630,6 @@ DWORD WINAPI WorkerLoop(LPVOID) {
         while (!g_stopThread.load()) Sleep(500);
         if (gcThread && il2cpp_thread_detach) il2cpp_thread_detach(gcThread);
         return 0;
-    }
-
-    // Diagnostics are a policy of their own: a failure here is reported and
-    // never blocks plugins that were already activated.
-    if (!InstallDiagnosticBoundary()) {
-        GakuLoader::LogWarn("[GameHook] diagnostic boundary unavailable; plugins keep running unfiltered");
     }
 
     // 1. Resolve readers; never detour passive Time getters or call them here.
@@ -786,6 +836,11 @@ void ShutdownHooks() {
         }
     }
     CameraRuntime::Shutdown();
+    ShadowPass::BindHookInstaller(nullptr);
+    if (s_shadowPassTarget) {
+        ReleaseHostHook(s_shadowPassTarget);
+        s_shadowPassTarget = nullptr;
+    }
     if (s_lateUpdateTarget) ReleaseHostHook(s_lateUpdateTarget);
     if (s_doRenderLoopTarget) ReleaseHostHook(s_doRenderLoopTarget);
     if (s_sendWillRenderCanvasesTarget) ReleaseHostHook(s_sendWillRenderCanvasesTarget);
