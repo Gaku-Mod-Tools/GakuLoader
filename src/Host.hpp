@@ -195,6 +195,7 @@ void DisableHotkeyPollerForTest();
 bool PumpHotkeysForTest(const Hotkeys::PollContext& context);
 void SetHookEnableObserverForTest(void (*observer)(uint32_t enabledCount));
 void FailHookEnableForTest(uint32_t oneBasedIndex);
+void FailHookDisableForTest(void* target);
 // Runs between the owner-acceptance check and the participant insert, inside
 // the same critical section. The interleave test parks here while another
 // thread retires the owner.

@@ -205,6 +205,15 @@ _Static_assert(sizeof(GakuShadowPassCallbacksV1) == 32, "shadow pass callbacks v
 _Static_assert(offsetof(GakuShadowPassCallbacksV1, userData) == 8, "shadow pass userData");
 _Static_assert(offsetof(GakuShadowPassCallbacksV1, onBeforeAddRenderPasses) == 16, "shadow pass onBeforeAddRenderPasses");
 _Static_assert(offsetof(GakuShadowPassCallbacksV1, onAfterAddRenderPasses) == 24, "shadow pass onAfterAddRenderPasses");
+static void GAKU_CALL TestShadowBeforeCb(void* ud, void* pass, void* r, void* data, uint8_t* outBypass) {
+    (void)ud; (void)pass; (void)r; (void)data; (void)outBypass;
+}
+static void GAKU_CALL TestShadowAfterCb(void* ud, void* pass, void* r, void* data, uint8_t bypassed) {
+    (void)ud; (void)pass; (void)r; (void)data; (void)bypassed;
+}
+static const GakuShadowPassCallbacksV1 g_testShadowPassCallbacks = {
+    GAKU_SHADOW_PASS_VERSION, sizeof(GakuShadowPassCallbacksV1), NULL, TestShadowBeforeCb, TestShadowAfterCb
+};
 _Static_assert(sizeof(GakuShadowPassServiceV1) == 32, "shadow pass service v1 layout");
 _Static_assert(offsetof(GakuShadowPassServiceV1, context) == 8, "shadow pass service context");
 _Static_assert(offsetof(GakuShadowPassServiceV1, registerObserver) == 16, "shadow pass service registerObserver");
@@ -239,4 +248,6 @@ _Static_assert(offsetof(GakuPluginManagementServiceV1, setPendingUpdateBanner) =
 _Static_assert(offsetof(GakuPluginManagementServiceV1, armUpdaterOnExit) == 48, "mgmt armUpdaterOnExit");
 _Static_assert(offsetof(GakuPluginManagementServiceV1, requestExitAndApplyUpdates) == 56, "mgmt requestExitAndApplyUpdates");
 
-int main(void) { return GAKU_ABI_VERSION == 1u ? 0 : 1; }
+int main(void) {
+    return (GAKU_ABI_VERSION == 1u && g_testShadowPassCallbacks.abiVersion == GAKU_SHADOW_PASS_VERSION) ? 0 : 1;
+}

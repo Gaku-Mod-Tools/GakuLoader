@@ -1981,7 +1981,9 @@ void InvokeAddRenderPasses(
         return;
     }
 
-    bool bypassed = false;
+    uint8_t bypassed = 0;
+    std::vector<void*> enteredBefore;
+    enteredBefore.reserve(owners.size());
     const auto tid = std::this_thread::get_id();
     for (void* obsOwner : owners) {
         void (GAKU_CALL *cb)(void*, void*, void*, void*, uint8_t*){nullptr};
@@ -1999,42 +2001,48 @@ void InvokeAddRenderPasses(
             }
         }
         if (!cb) continue;
-        uint8_t observerBypass = 0;
+        enteredBefore.push_back(obsOwner);
+        uint8_t passBypass = bypassed;
         try {
-            cb(userData, passSelf, renderer, renderingData, &observerBypass);
+            cb(userData, passSelf, renderer, renderingData, &passBypass);
         } catch (...) {
             LogError("[ShadowPass] observer owner=%p threw in onBeforeAddRenderPasses", obsOwner);
         }
         PopShadowActiveCallback(obsOwner, tid);
-        bypassed = bypassed || (observerBypass != 0);
+        if (passBypass != 0) {
+            bypassed = 1;
+        }
     }
 
     if (!bypassed) {
         if (original) original(passSelf, renderer, renderingData, methodInfo);
-        for (size_t i = owners.size(); i-- > 0;) {
-            void* obsOwner = owners[i];
-            void (GAKU_CALL *cb)(void*, void*, void*, void*){nullptr};
-            void* userData{nullptr};
-            {
-                std::lock_guard<std::mutex> lock(g_shadowMutex);
-                if (IsShuttingDown() || IsShadowOwnerRetiredLocked(obsOwner)) continue;
-                for (const auto& obs : g_shadowObservers) {
-                    if (obs.owner == obsOwner) {
-                        cb = obs.callbacks.onAfterAddRenderPasses;
-                        userData = obs.callbacks.userData;
-                        if (cb) g_shadowActiveCallbacks.emplace_back(obsOwner, tid);
-                        break;
-                    }
+    }
+
+    for (size_t i = owners.size(); i-- > 0;) {
+        void* obsOwner = owners[i];
+        const bool ranBefore = std::find(enteredBefore.begin(), enteredBefore.end(), obsOwner) != enteredBefore.end();
+        if (bypassed && !ranBefore) continue;
+        void (GAKU_CALL *cb)(void*, void*, void*, void*, uint8_t){nullptr};
+        void* userData{nullptr};
+        {
+            std::lock_guard<std::mutex> lock(g_shadowMutex);
+            if (IsShuttingDown() || IsShadowOwnerRetiredLocked(obsOwner)) continue;
+            for (const auto& obs : g_shadowObservers) {
+                if (obs.owner == obsOwner) {
+                    cb = obs.callbacks.onAfterAddRenderPasses;
+                    userData = obs.callbacks.userData;
+                    if (cb) g_shadowActiveCallbacks.emplace_back(obsOwner, tid);
+                    break;
                 }
             }
-            if (!cb) continue;
-            try {
-                cb(userData, passSelf, renderer, renderingData);
-            } catch (...) {
-                LogError("[ShadowPass] observer owner=%p threw in onAfterAddRenderPasses", obsOwner);
-            }
-            PopShadowActiveCallback(obsOwner, tid);
         }
+        if (!cb) continue;
+        try {
+            cb(userData, passSelf, renderer, renderingData, bypassed);
+        } catch (...) {
+            LogError("[ShadowPass] observer owner=%p threw in onAfterAddRenderPasses", obsOwner);
+        }
+        PopShadowActiveCallback(obsOwner, tid);
     }
 }
 

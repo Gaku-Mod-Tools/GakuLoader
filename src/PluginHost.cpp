@@ -70,6 +70,7 @@ struct HookLease {
     HostHookSlot* slot{nullptr};
     bool enabled{false};
     bool processLifetime{false};
+    bool quarantined{false};
 };
 std::vector<LoadedPlugin> g_plugins;
 // Owner tokens and loaded modules remain valid until process exit. Services
@@ -567,6 +568,7 @@ HANDLE g_hotkeyThread = nullptr, g_hotkeyStopEvent = nullptr;
 #if defined(GAKULOADER_TEST_SEAMS)
 void (*g_hookEnableObserver)(uint32_t) = nullptr;
 uint32_t g_hookEnableFailure = 0;
+void* g_hookDisableFailure = nullptr;
 void (*g_actorEntryRegisterObserver)() = nullptr;
 #endif
 std::atomic<DWORD> g_hotkeyThreadId{0};
@@ -837,6 +839,29 @@ bool IsExecutableAddressLocal(const void* address) noexcept {
         PAGE_EXECUTE | PAGE_EXECUTE_READ | PAGE_EXECUTE_READWRITE | PAGE_EXECUTE_WRITECOPY;
     return mbi.State == MEM_COMMIT && (mbi.Protect & kExecFlags) != 0;
 }
+MH_STATUS DisableHookTarget(void* target) {
+#if defined(GAKULOADER_TEST_SEAMS)
+    if (g_hookDisableFailure && g_hookDisableFailure == target) {
+        return MH_ERROR_MEMORY_PROTECT;
+    }
+#endif
+    return MH_DisableHook(target);
+}
+void DisarmHookLeaseLocked(HookLease& lease) {
+    lease.enabled = false;
+    lease.owner = nullptr;
+    lease.detour = nullptr;
+    lease.processLifetime = false;
+    if (lease.slot) lease.slot->detour.store(lease.original, std::memory_order_release);
+}
+void QuarantineHookLeaseLocked(HookLease& lease) {
+    lease.quarantined = true;
+    lease.enabled = true;
+    lease.owner = nullptr;
+    lease.detour = nullptr;
+    lease.processLifetime = true;
+    if (lease.slot) lease.slot->detour.store(lease.original, std::memory_order_release);
+}
 GakuStatus AcquireHookImpl(void* context, void* target, void* detour, void** original, bool processLifetime) {
     if (!context || !target || !detour || !original) return GAKU_E_INVALID_ARGUMENT;
     if (MayBeSwapChainTarget(target)) ProbeSwapChainTargetsOnce();
@@ -850,6 +875,11 @@ GakuStatus AcquireHookImpl(void* context, void* target, void* detour, void** ori
     const auto previous = g_hooks.find(target);
     if (previous != g_hooks.end()) {
         auto& lease = previous->second;
+        if (lease.quarantined) {
+            HostLogWarn("[Hooks] quarantined hook conflict acquiring %p for '%s'",
+                target, owner->id.c_str());
+            return GAKU_E_CONFLICT;
+        }
         if (lease.enabled) {
             HostLogWarn("[Hooks] conflict acquiring %p for '%s' (held by '%s', enabled=1)",
                 target, owner->id.c_str(), lease.owner ? lease.owner->id.c_str() : "?");
@@ -860,9 +890,7 @@ GakuStatus AcquireHookImpl(void* context, void* target, void* detour, void** ori
         lease.slot->detour.store(detour, std::memory_order_release);
         *original = lease.original;
         if (MH_EnableHook(target) != MH_OK) {
-            lease.owner = nullptr;
-            lease.detour = nullptr;
-            lease.slot->detour.store(nullptr, std::memory_order_release);
+            DisarmHookLeaseLocked(lease);
             return GAKU_E_INTERNAL;
         }
         lease.owner = owner;
@@ -943,7 +971,14 @@ GakuStatus AcquireBatch(void* context, uint32_t count, const GakuHookRequest* re
             continue;
         }
         const auto found = g_hooks.find(r.target);
-        if (found != g_hooks.end() && found->second.enabled) return GAKU_E_CONFLICT;
+        if (found != g_hooks.end()) {
+            if (found->second.quarantined) {
+                HostLogWarn("[Hooks] quarantined hook conflict acquiring %p for '%s'",
+                    r.target, owner->id.c_str());
+                return GAKU_E_CONFLICT;
+            }
+            if (found->second.enabled) return GAKU_E_CONFLICT;
+        }
     }
     const auto initialized = MH_Initialize();
     if (initialized != MH_OK && initialized != MH_ERROR_ALREADY_INITIALIZED) return GAKU_E_INTERNAL;
@@ -1063,15 +1098,31 @@ GakuStatus AcquireBatch(void* context, uint32_t count, const GakuHookRequest* re
         }
         ReleaseSRWLockExclusive(&g_swapChainLock);
     };
-    auto clearUnenabledRelaySlots = [&]() {
-        for (const auto& p : prepared) {
-            if (p.isSwapChain || !p.slot) continue;
-            const auto found = g_hooks.find(p.target);
-            if (found != g_hooks.end() && !found->second.enabled) {
-                found->second.owner = nullptr;
-                found->second.detour = nullptr;
-                p.slot->detour.store(nullptr, std::memory_order_release);
+    auto rollbackAttemptedTarget = [&](void* targetPtr, bool wasEnabled) {
+        size_t kindIdx = 0;
+        if (FindSwapChainChannel(targetPtr, kindIdx)) {
+            if (wasEnabled) {
+                const auto disabled = DisableHookTarget(targetPtr);
+                if (disabled == MH_OK || disabled == MH_ERROR_DISABLED) {
+                    g_swapChannels[kindIdx].hookEnabled = false;
+                }
             }
+            return;
+        }
+        auto found = g_hooks.find(targetPtr);
+        if (found == g_hooks.end()) return;
+        auto& lease = found->second;
+        if (wasEnabled) {
+            const auto disabled = DisableHookTarget(targetPtr);
+            if (disabled == MH_OK || disabled == MH_ERROR_DISABLED) {
+                DisarmHookLeaseLocked(lease);
+            } else {
+                QuarantineHookLeaseLocked(lease);
+                HostLogError("[Hooks] failed disabling %p during batch rollback for '%s' (status=%d); slot quarantined with pass-through to original",
+                    targetPtr, owner->id.c_str(), static_cast<int>(disabled));
+            }
+        } else {
+            DisarmHookLeaseLocked(lease);
         }
     };
 #if defined(GAKULOADER_TEST_SEAMS)
@@ -1080,16 +1131,11 @@ GakuStatus AcquireBatch(void* context, uint32_t count, const GakuHookRequest* re
                                                         : MH_EnableHook(enableTargets[i]);
         if (status != MH_OK) {
             for (uint32_t j = 0; j < i; ++j) {
-                const auto disabled = MH_DisableHook(enableTargets[j]);
-                auto found = g_hooks.find(enableTargets[j]);
-                if (found != g_hooks.end() && (disabled == MH_OK || disabled == MH_ERROR_DISABLED)) {
-                    found->second.enabled = false;
-                    found->second.owner = nullptr;
-                    found->second.detour = nullptr;
-                    if (found->second.slot) found->second.slot->detour.store(nullptr, std::memory_order_release);
-                }
+                rollbackAttemptedTarget(enableTargets[j], true);
             }
-            clearUnenabledRelaySlots();
+            for (uint32_t k = i; k < static_cast<uint32_t>(enableTargets.size()); ++k) {
+                rollbackAttemptedTarget(enableTargets[k], false);
+            }
             rollbackSwapSlots();
             return GAKU_E_INTERNAL;
         }
@@ -1109,16 +1155,8 @@ GakuStatus AcquireBatch(void* context, uint32_t count, const GakuHookRequest* re
     if (!enableTargets.empty() &&
         MH_EnableHooks(enableTargets.data(), static_cast<UINT32>(enableTargets.size())) != MH_OK) {
         for (void* targetPtr : enableTargets) {
-            const auto disabled = MH_DisableHook(targetPtr);
-            auto found = g_hooks.find(targetPtr);
-            if (found != g_hooks.end() && (disabled == MH_OK || disabled == MH_ERROR_DISABLED)) {
-                found->second.enabled = false;
-                found->second.owner = nullptr;
-                found->second.detour = nullptr;
-                if (found->second.slot) found->second.slot->detour.store(nullptr, std::memory_order_release);
-            }
+            rollbackAttemptedTarget(targetPtr, true);
         }
-        clearUnenabledRelaySlots();
         rollbackSwapSlots();
         return GAKU_E_INTERNAL;
     }
@@ -1159,7 +1197,7 @@ GakuStatus ReleaseHook(void* context, void* target) {
             ReleaseSRWLockExclusive(&g_swapChainLock);
         }
         if (shouldDisableTarget) {
-            const auto status = MH_DisableHook(target);
+            const auto status = DisableHookTarget(target);
             if (status != MH_OK && status != MH_ERROR_DISABLED) return GAKU_E_INTERNAL;
             ch.hookEnabled = false;
         }
@@ -1174,13 +1212,10 @@ GakuStatus ReleaseHook(void* context, void* target) {
     // does not prove another thread has returned from its trampoline yet, while
     // clearing ownership allows another plugin to safely reclaim and rebind the slot.
     if (found->second.enabled) {
-        const auto status = MH_DisableHook(target);
+        const auto status = DisableHookTarget(target);
         if (status != MH_OK && status != MH_ERROR_DISABLED) return GAKU_E_INTERNAL;
-        found->second.enabled = false;
     }
-    found->second.owner = nullptr;
-    found->second.detour = nullptr;
-    if (found->second.slot) found->second.slot->detour.store(nullptr, std::memory_order_release);
+    DisarmHookLeaseLocked(found->second);
     return GAKU_OK;
 }
 GakuStatus RetainOwnedHooks(void* context, uint32_t count, void* const* targets) {
@@ -1237,12 +1272,16 @@ void RetireOwner(PluginOwner* owner) {
             if (lease.owner != owner) continue;
             if (lease.enabled) ++hooksLeft;
             if (lease.enabled && !lease.processLifetime && !g_exitTeardown.load(std::memory_order_acquire)) {
-                MH_DisableHook(target); lease.enabled = false;
-            }
-            if (!lease.enabled) {
-                lease.owner = nullptr;
-                lease.detour = nullptr;
-                if (lease.slot) lease.slot->detour.store(nullptr, std::memory_order_release);
+                const auto status = DisableHookTarget(target);
+                if (status == MH_OK || status == MH_ERROR_DISABLED) {
+                    DisarmHookLeaseLocked(lease);
+                } else {
+                    QuarantineHookLeaseLocked(lease);
+                    HostLogError("[Hooks] failed disabling %p while retiring '%s' (status=%d); slot quarantined with pass-through to original",
+                        target, owner->id.c_str(), static_cast<int>(status));
+                }
+            } else if (!lease.enabled) {
+                DisarmHookLeaseLocked(lease);
             }
         }
         g_inputCaptureProbes.erase(
@@ -1269,8 +1308,8 @@ void RetireOwner(PluginOwner* owner) {
             }
             ReleaseSRWLockExclusive(&g_swapChainLock);
             if (shouldDisableTarget && ch.target) {
-                MH_DisableHook(ch.target);
-                ch.hookEnabled = false;
+                const auto status = DisableHookTarget(ch.target);
+                if (status == MH_OK || status == MH_ERROR_DISABLED) ch.hookEnabled = false;
             }
         }
     }
@@ -2064,7 +2103,7 @@ void DisableOwnedHooksForExit() {
         g_hostOwner.accepting = false;
         targets.reserve(g_hooks.size() + g_swapChannels.size());
         for (auto& [target, lease] : g_hooks)
-            if (lease.enabled && !lease.processLifetime) targets.push_back(target);
+            if (lease.enabled && !lease.processLifetime && !lease.quarantined) targets.push_back(target);
         AcquireSRWLockExclusive(&g_swapChainLock);
         for (size_t i = 0; i < g_swapChannels.size(); ++i) {
             auto& ch = g_swapChannels[i];
@@ -2093,14 +2132,19 @@ void DisableOwnedHooksForExit() {
         for (auto* target : targets) {
             const auto found = g_hooks.find(target);
             if (found != g_hooks.end()) {
-                found->second.enabled = false;
-                found->second.owner = nullptr;
-                found->second.detour = nullptr;
-                if (found->second.slot) found->second.slot->detour.store(nullptr, std::memory_order_release);
+                DisarmHookLeaseLocked(found->second);
             }
         }
         for (size_t idx : disabledSwapChannels) {
             g_swapChannels[idx].hookEnabled = false;
+        }
+    } else if (!targets.empty()) {
+        std::lock_guard<std::mutex> lock(g_servicesMutex);
+        for (auto* target : targets) {
+            const auto found = g_hooks.find(target);
+            if (found != g_hooks.end()) {
+                QuarantineHookLeaseLocked(found->second);
+            }
         }
     }
     HostLogInfo("Disabled %zu loader-owned runtime hook leases in %llu ms (status=%d); "
@@ -2769,6 +2813,7 @@ const std::vector<LoadedPlugin>& GetLoadedPlugins() { return g_plugins; }
 #if defined(GAKULOADER_TEST_SEAMS)
 void SetHookEnableObserverForTest(void (*observer)(uint32_t)) { g_hookEnableObserver = observer; }
 void FailHookEnableForTest(uint32_t index) { g_hookEnableFailure = index; }
+void FailHookDisableForTest(void* target) { g_hookDisableFailure = target; }
 void SetActorEntryRegisterObserverForTest(void (*observer)()) { g_actorEntryRegisterObserver = observer; }
 void RetireOwnerForTest(void* owner) { RetireOwner(static_cast<PluginOwner*>(owner)); }
 void DisableHotkeyPollerForTest() { g_hotkeyPollerDisabled.store(true, std::memory_order_release); }

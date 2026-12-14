@@ -31,21 +31,24 @@ typedef struct GakuShadowPassCallbacksV1 {
     uint32_t structSize; /* sizeof(GakuShadowPassCallbacksV1) */
     void* userData;
     /* Invoked on the render/main thread before forwarding to the original AddRenderPasses.
-       All observers see `outBypass` initialized to 0; if any observer sets `*outBypass = 1`,
-       the host dispatches all remaining before-observers, skips original AddRenderPasses,
-       and skips after-observers. */
+       `outBypass` is shared across all observers in the pass (initialized to 0 before the
+       first observer); once an observer sets `*outBypass = 1`, subsequent before-observers
+       observe `*outBypass != 0` and may skip mutating render data. */
     void (GAKU_CALL *onBeforeAddRenderPasses)(
         void* userData,
         void* passSelf,
         void* renderer,
         void* renderingData,
         uint8_t* outBypass);
-    /* Invoked in reverse registration order after original AddRenderPasses runs (when not bypassed). */
+    /* Invoked unconditionally in reverse registration order for every observer whose
+       onBeforeAddRenderPasses ran (even when `bypassed != 0`), so any observer that mutated
+       `renderingData` or camera anchors restores them with the exact same `renderingData`. */
     void (GAKU_CALL *onAfterAddRenderPasses)(
         void* userData,
         void* passSelf,
         void* renderer,
-        void* renderingData);
+        void* renderingData,
+        uint8_t bypassed);
 } GakuShadowPassCallbacksV1;
 
 typedef struct GakuShadowPassServiceV1 {
