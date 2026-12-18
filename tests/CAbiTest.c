@@ -10,6 +10,8 @@
 #include "GakuCameraAuthority.h"
 #include "GakuRenderCoordination.h"
 #include "GakuShadowPass.h"
+#include "GakuSwingPhysics.h"
+#include "GakuSwingPolicy.h"
 #include <stddef.h>
 _Static_assert(offsetof(GakuHostApi, abiVersion) == 0, "version must be first");
 _Static_assert(offsetof(GakuHostApi, structSize) == sizeof(uint32_t), "size must be second");
@@ -247,6 +249,35 @@ _Static_assert(offsetof(GakuPluginManagementServiceV1, setPluginEnabled) == 32, 
 _Static_assert(offsetof(GakuPluginManagementServiceV1, setPendingUpdateBanner) == 40, "mgmt setPendingUpdateBanner");
 _Static_assert(offsetof(GakuPluginManagementServiceV1, armUpdaterOnExit) == 48, "mgmt armUpdaterOnExit");
 _Static_assert(offsetof(GakuPluginManagementServiceV1, requestExitAndApplyUpdates) == 56, "mgmt requestExitAndApplyUpdates");
+
+_Static_assert(GAKU_SWING_PHYSICS_VERSION == 1u, "swing physics abi version");
+_Static_assert(sizeof(GakuSwingTargetDescV1) == 24, "swing target desc v1 layout");
+_Static_assert(sizeof(GakuSwingPoseInjectorV1) == 56, "swing pose injector v1 layout");
+_Static_assert(sizeof(GakuSwingSolverV1) == 48, "swing solver v1 layout");
+_Static_assert(sizeof(GakuSwingPhysicsSnapshotV1) == 48, "swing physics snapshot v1 layout");
+_Static_assert(sizeof(GakuSwingPhysicsServiceV1) == 80, "swing physics service v1 layout");
+
+_Static_assert(GAKU_SWING_POLICY_VERSION == 1u, "swing policy abi version");
+_Static_assert(sizeof(GakuSwingSlotTargetV1) == 32, "swing slot target v1 layout");
+_Static_assert(offsetof(GakuSwingSlotTargetV1, listKey) == 8, "slot listKey");
+_Static_assert(offsetof(GakuSwingSlotTargetV1, bindingData) == 16, "slot bindingData");
+_Static_assert(offsetof(GakuSwingSlotTargetV1, bindingSize) == 24, "slot bindingSize");
+_Static_assert(offsetof(GakuSwingSlotTargetV1, bindingKind) == 28, "slot bindingKind");
+_Static_assert(sizeof(GakuSwingPolicyRequestV1) == 48, "swing policy request v1 layout");
+_Static_assert(offsetof(GakuSwingPolicyRequestV1, seekGeneration) == 24, "request seekGeneration");
+_Static_assert(offsetof(GakuSwingPolicyRequestV1, slots) == 32, "request slots");
+_Static_assert(sizeof(GakuSwingEffectivePolicyV1) == 56, "swing effective policy v1 layout");
+_Static_assert(offsetof(GakuSwingEffectivePolicyV1, policyRevision) == 8, "effective policyRevision");
+_Static_assert(offsetof(GakuSwingEffectivePolicyV1, seekGeneration) == 32, "effective seekGeneration");
+_Static_assert(offsetof(GakuSwingEffectivePolicyV1, slots) == 40, "effective slots");
+_Static_assert(sizeof(GakuSwingRuntimeStatsV1) == 88, "swing runtime stats v1 layout");
+_Static_assert(offsetof(GakuSwingRuntimeStatsV1, matches) == 32, "stats matches");
+_Static_assert(offsetof(GakuSwingRuntimeStatsV1, duplicates) == 80, "stats duplicates");
+_Static_assert(sizeof(GakuSwingPolicyProviderCallbacksV1) == 48, "swing policy provider callbacks v1 layout");
+_Static_assert(sizeof(GakuSwingPolicySnapshotV1) == 184, "swing policy snapshot v1 layout");
+_Static_assert(offsetof(GakuSwingPolicySnapshotV1, providerId) == 56, "policy snapshot providerId");
+_Static_assert(offsetof(GakuSwingPolicySnapshotV1, activeOwnerId) == 120, "policy snapshot activeOwnerId");
+_Static_assert(sizeof(GakuSwingPolicyServiceV1) == 96, "swing policy service v1 layout");
 
 int main(void) {
     return (GAKU_ABI_VERSION == 1u && g_testShadowPassCallbacks.abiVersion == GAKU_SHADOW_PASS_VERSION) ? 0 : 1;

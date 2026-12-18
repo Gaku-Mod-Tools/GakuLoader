@@ -7,6 +7,7 @@
 #include "Hotkeys.hpp"
 #include "ActorEntry.hpp"
 #include "CameraCoordinator.hpp"
+#include "SwingCoordinator.hpp"
 #include "DesktopUi.hpp"
 #include "GakuFixtureContract.hpp"
 #include "GakuProcessLifetimeHooks.h"
@@ -1571,6 +1572,279 @@ int wmain(int argc, wchar_t** argv) {
         assert(authB.getSnapshot(authB.context, sizeof(snap), &snap) == GAKU_E_SHUTTING_DOWN);
 
         GakuLoader::CameraCoord::ClearRuntimeOps();
+    }
+
+    // --- SwingPhysics & SwingPolicy contract tests -----------------------
+    {
+        GakuLoader::SwingPhysics::ResetForTest();
+        GakuLoader::SwingPolicy::ResetForTest();
+
+        static int swingSyntheticOwnerB = 0;
+        void* const ownerB = &swingSyntheticOwnerB;
+
+        static bool s_swingOnMain = true;
+        GakuLoader::SwingPolicy::BindMainThreadCheckForTest([]() -> bool { return s_swingOnMain; });
+
+        static int s_swingInstallCalls = 0;
+        GakuLoader::SwingPhysics::BindHookInstallerForTest([](void*, void*, void** orig) -> GakuStatus {
+            ++s_swingInstallCalls;
+            *orig = reinterpret_cast<void*>(static_cast<uintptr_t>(0x1000 + s_swingInstallCalls));
+            return GAKU_OK;
+        });
+
+        GakuSwingPhysicsServiceV1 swA{}, swB{};
+        assert(plugins[0].host.queryService(plugins[0].host.hostContext, GAKU_SERVICE_SWING_PHYSICS,
+            2u, sizeof(swA), &swA) == GAKU_E_VERSION);
+        assert(plugins[0].host.queryService(plugins[0].host.hostContext, GAKU_SERVICE_SWING_PHYSICS,
+            GAKU_SWING_PHYSICS_VERSION, sizeof(swA) - 1, &swA) == GAKU_E_SIZE);
+        assert(plugins[0].host.queryService(plugins[0].host.hostContext, GAKU_SERVICE_SWING_PHYSICS,
+            GAKU_SWING_PHYSICS_VERSION, sizeof(swA), &swA) == GAKU_OK);
+        assert(plugins[0].host.queryService(ownerB, GAKU_SERVICE_SWING_PHYSICS,
+            GAKU_SWING_PHYSICS_VERSION, sizeof(swB), &swB) == GAKU_OK);
+        assert((swA.getCapabilities(swA.context) &
+            (GAKU_SWING_CAP_POSE_INJECTOR | GAKU_SWING_CAP_SOLVER |
+             GAKU_SWING_CAP_MULTI_TARGET | GAKU_SWING_CAP_LIFO_CLEANUP)) != 0);
+
+        void* const burstTarget = reinterpret_cast<void*>(0xD001);
+        void* const managedTarget = reinterpret_cast<void*>(0xD002);
+        GakuSwingTargetDescV1 tDesc{
+            GAKU_SWING_PHYSICS_VERSION, sizeof(GakuSwingTargetDescV1),
+            burstTarget, GAKU_SWING_TARGET_UNKNOWN, 0u
+        };
+        assert(swA.acquireTarget(swA.context, &tDesc) == GAKU_OK);
+        assert(s_swingInstallCalls == 1);
+        tDesc.targetKind = GAKU_SWING_TARGET_BURST;
+        assert(swB.acquireTarget(swB.context, &tDesc) == GAKU_OK);
+        assert(s_swingInstallCalls == 1);
+        tDesc.targetKind = GAKU_SWING_TARGET_MANAGED;
+        assert(swB.acquireTarget(swB.context, &tDesc) == GAKU_E_CONFLICT);
+
+        tDesc.target = managedTarget;
+        tDesc.targetKind = GAKU_SWING_TARGET_MANAGED;
+        assert(swB.acquireTarget(swB.context, &tDesc) == GAKU_OK);
+        assert(s_swingInstallCalls == 2);
+
+        static std::vector<std::string> s_swEvents;
+        static uintptr_t s_seenCaller = 0;
+        static uint32_t s_seenAfterFlags = 0;
+        static bool s_bypassOriginal = false;
+        static int s_origExecs = 0;
+        s_swEvents.clear();
+        s_seenCaller = 0;
+        s_seenAfterFlags = 0;
+        s_bypassOriginal = false;
+        s_origExecs = 0;
+
+        GakuSwingPoseInjectorV1 injA{
+            GAKU_SWING_PHYSICS_VERSION, sizeof(GakuSwingPoseInjectorV1),
+            "gbb.pose", nullptr, nullptr, GAKU_SWING_TARGET_MASK_ALL, 0u,
+            [](void*, void* tgt, void*, void*, uintptr_t caller, uint32_t flags) {
+                assert(tgt == reinterpret_cast<void*>(0xD001));
+                s_seenCaller = caller;
+                s_swEvents.push_back("before.A:" + std::to_string(flags));
+            },
+            [](void*, void*, void*, void*, uint32_t flags) {
+                s_seenAfterFlags = flags;
+                s_swEvents.push_back("after.A:" + std::to_string(flags));
+            }
+        };
+        GakuSwingPoseInjectorV1 injB{
+            GAKU_SWING_PHYSICS_VERSION, sizeof(GakuSwingPoseInjectorV1),
+            "aux.pose", nullptr, burstTarget, 0u, 0u,
+            [](void*, void*, void*, void*, uintptr_t, uint32_t) { s_swEvents.push_back("before.B"); },
+            [](void*, void*, void*, void*, uint32_t) { s_swEvents.push_back("after.B"); }
+        };
+        uint64_t injRegA = 0, injRegB = 0;
+        assert(swA.registerPoseInjector(swA.context, &injA, &injRegA) == GAKU_OK && injRegA != 0);
+        assert(swB.registerPoseInjector(swB.context, &injB, &injRegB) == GAKU_OK && injRegB != 0);
+
+        GakuSwingSolverV1 wildSolver{
+            GAKU_SWING_PHYSICS_VERSION, sizeof(GakuSwingSolverV1),
+            "localify.wild", nullptr, nullptr, GAKU_SWING_TARGET_MASK_BURST, 0u,
+            [](void*, void*, void*, void*, uintptr_t caller, GakuSwingInvokeOriginalFn invokeOrig, void* origCtx) {
+                assert(caller == 0xCAFEBABEULL);
+                s_swEvents.push_back("solver.wild");
+                if (!s_bypassOriginal) invokeOrig(origCtx);
+            }
+        };
+        GakuSwingSolverV1 conflictWild = wildSolver;
+        conflictWild.targetKindMask = GAKU_SWING_TARGET_MASK_ALL;
+        uint64_t wildReg = 0, badReg = 0;
+        assert(swB.registerSolver(swB.context, &wildSolver, &wildReg) == GAKU_OK && wildReg != 0);
+        assert(swA.registerSolver(swA.context, &conflictWild, &badReg) == GAKU_E_CONFLICT && badReg == 0);
+
+        auto mockSwingOrig = [](void*, void*, void*) {
+            ++s_origExecs;
+            s_swEvents.push_back("orig");
+        };
+
+        GakuLoader::SwingPhysics::InvokeTargetForTest(
+            burstTarget, reinterpret_cast<void*>(0x1), reinterpret_cast<void*>(0x2), 0xCAFEBABEULL, mockSwingOrig);
+        assert(s_seenCaller == 0xCAFEBABEULL && s_origExecs == 1);
+        assert((s_seenAfterFlags & GAKU_SWING_DISPATCH_ORIGINAL_INVOKED) != 0);
+        assert((s_seenAfterFlags & GAKU_SWING_DISPATCH_TARGET_BURST) != 0);
+        assert((s_seenAfterFlags & GAKU_SWING_DISPATCH_HAS_SOLVER) != 0);
+        assert(s_swEvents.size() == 6 && s_swEvents[4] == "after.B" && s_swEvents[5] == "after.A:" + std::to_string(s_seenAfterFlags));
+
+        s_bypassOriginal = true;
+        s_swEvents.clear();
+        GakuLoader::SwingPhysics::InvokeTargetForTest(
+            burstTarget, reinterpret_cast<void*>(0x1), reinterpret_cast<void*>(0x2), 0xCAFEBABEULL, mockSwingOrig);
+        assert(s_origExecs == 1);
+        assert((s_seenAfterFlags & GAKU_SWING_DISPATCH_ORIGINAL_BYPASSED) != 0);
+        assert(s_swEvents.size() == 5 && s_swEvents[2] == "solver.wild" && s_swEvents[3] == "after.B");
+
+        GakuSwingSolverV1 specSolver{
+            GAKU_SWING_PHYSICS_VERSION, sizeof(GakuSwingSolverV1),
+            "specific.solver", nullptr, burstTarget, 0u, 0u,
+            [](void*, void*, void*, void*, uintptr_t, GakuSwingInvokeOriginalFn invokeOrig, void* origCtx) {
+                s_swEvents.push_back("solver.spec");
+                invokeOrig(origCtx);
+            }
+        };
+        uint64_t specReg = 0;
+        assert(swA.registerSolver(swA.context, &specSolver, &specReg) == GAKU_OK);
+        s_swEvents.clear();
+        GakuLoader::SwingPhysics::InvokeTargetForTest(
+            burstTarget, reinterpret_cast<void*>(0x1), reinterpret_cast<void*>(0x2), 0xCAFEBABEULL, mockSwingOrig);
+        assert(s_origExecs == 2 && s_swEvents[2] == "solver.spec");
+
+        GakuSwingPhysicsSnapshotV1 swSnap{};
+        assert(swA.getSnapshot(swA.context, sizeof(swSnap), &swSnap) == GAKU_OK);
+        assert(swSnap.acquiredTargetCount == 2 && swSnap.burstTargetCount == 1 && swSnap.managedTargetCount == 1);
+        assert(swSnap.poseInjectorCount == 2 && swSnap.solverCount == 2);
+        assert(swSnap.dispatchCount == 3 && swSnap.solverBypassCount == 1);
+
+        assert(swA.unregisterSolver(swA.context, specReg) == GAKU_OK);
+        assert(swB.unregisterSolver(swB.context, wildReg) == GAKU_OK);
+        assert(swA.unregisterPoseInjector(swA.context, injRegA) == GAKU_OK);
+        assert(swB.unregisterPoseInjector(swB.context, injRegB) == GAKU_OK);
+
+        // SwingPolicy tests
+        GakuSwingPolicyServiceV1 polA{}, polB{}, polProv{};
+        assert(plugins[0].host.queryService(plugins[0].host.hostContext, GAKU_SERVICE_SWING_POLICY,
+            GAKU_SWING_POLICY_VERSION, sizeof(polA), &polA) == GAKU_OK);
+        assert(plugins[0].host.queryService(ownerB, GAKU_SERVICE_SWING_POLICY,
+            GAKU_SWING_POLICY_VERSION, sizeof(polB), &polB) == GAKU_OK);
+        polProv = polB;
+
+        static uint64_t s_polPushCount = 0;
+        static uint32_t s_polMode = 0;
+        static uint32_t s_polHz = 0;
+        static uint32_t s_polSlots = 0;
+        static uint64_t s_polSeek = 0;
+        static std::vector<uint8_t> s_polBindingCopy;
+        s_polPushCount = 0;
+        s_polMode = 0;
+        s_polHz = 0;
+        s_polSlots = 0;
+        s_polSeek = 0;
+        s_polBindingCopy.clear();
+
+        GakuSwingPolicyProviderCallbacksV1 provCb{
+            GAKU_SWING_POLICY_VERSION, sizeof(GakuSwingPolicyProviderCallbacksV1),
+            "localify.swing", nullptr,
+            GAKU_SWING_POLICY_CAP_FIXED_HZ | GAKU_SWING_POLICY_CAP_INTERPOLATE |
+            GAKU_SWING_POLICY_CAP_SLOT_SCOPING | GAKU_SWING_POLICY_CAP_BINDING_REPAIR,
+            0u,
+            [](void*, const GakuSwingEffectivePolicyV1* eff) {
+                ++s_polPushCount;
+                s_polMode = eff->mode;
+                s_polHz = eff->targetHz;
+                s_polSlots = eff->slotCount;
+                s_polSeek = eff->seekGeneration;
+                s_polBindingCopy.clear();
+                if (eff->slotCount > 0 && eff->slots && eff->slots[0].bindingData && eff->slots[0].bindingSize > 0) {
+                    const auto* p = static_cast<const uint8_t*>(eff->slots[0].bindingData);
+                    s_polBindingCopy.assign(p, p + eff->slots[0].bindingSize);
+                }
+            },
+            [](void*, GakuSwingRuntimeStatsV1* outStats) -> GakuStatus {
+                outStats->available = 1u;
+                outStats->smooth = 1u;
+                outStats->boundCount = s_polSlots;
+                outStats->effectiveMode = s_polMode;
+                outStats->effectiveHz = s_polHz ? s_polHz : 60u;
+                outStats->steps = 42u;
+                return GAKU_OK;
+            }
+        };
+        uint64_t provReg = 0, dupProvReg = 0;
+        assert(polProv.registerProvider(polProv.context, &provCb, &provReg) == GAKU_OK && provReg != 0);
+        assert(polA.registerProvider(polA.context, &provCb, &dupProvReg) == GAKU_E_CONFLICT);
+        assert(s_polPushCount == 1 && s_polMode == GAKU_SWING_POLICY_MODE_DEFAULT);
+
+        s_swingOnMain = false;
+        uint64_t badLease = 0; uint32_t badLeaseState = 0;
+        assert(polA.acquireLease(polA.context, "stage", GAKU_SWING_POLICY_SCOPE_SLOTS,
+            GAKU_SWING_POLICY_ACQUIRE_DEFAULT, &badLease, &badLeaseState) == GAKU_E_UNAVAILABLE);
+        s_swingOnMain = true;
+
+        uint64_t stageLease = 0; uint32_t stageState = 0;
+        assert(polA.acquireLease(polA.context, "gakustage", GAKU_SWING_POLICY_SCOPE_SLOTS,
+            GAKU_SWING_POLICY_ACQUIRE_DEFAULT, &stageLease, &stageState) == GAKU_OK);
+        assert(stageState == GAKU_SWING_LEASE_ACTIVE);
+
+        const uint8_t sampleBinding[4] = {0xAA, 0xBB, 0xCC, 0xDD};
+        const void* slotList1 = reinterpret_cast<const void*>(0xE001);
+        GakuSwingSlotTargetV1 slotReq1{
+            GAKU_SWING_POLICY_VERSION, sizeof(GakuSwingSlotTargetV1),
+            slotList1, sampleBinding, sizeof(sampleBinding), GAKU_SWING_BINDING_ACTOR_MANAGE_PROPERTY
+        };
+        GakuSwingPolicyRequestV1 stageReq{
+            GAKU_SWING_POLICY_VERSION, sizeof(GakuSwingPolicyRequestV1),
+            GAKU_SWING_POLICY_MODE_FIXED_HZ, 60u,
+            GAKU_SWING_POLICY_FLAG_INTERPOLATE | GAKU_SWING_POLICY_FLAG_WARM_ON_SEEK, 2u, 1u,
+            &slotReq1, 1u, 0u
+        };
+        assert(polA.submitPolicy(polA.context, stageLease, &stageReq) == GAKU_OK);
+        assert(s_polMode == GAKU_SWING_POLICY_MODE_FIXED_HZ && s_polHz == 60u && s_polSlots == 1u);
+        assert((s_polBindingCopy == std::vector<uint8_t>{0xAA, 0xBB, 0xCC, 0xDD}));
+        const uint64_t seekAfterStage = s_polSeek;
+
+        uint64_t vidLease = 0; uint32_t vidState = 0;
+        assert(polA.acquireLease(polA.context, "videoexporter", GAKU_SWING_POLICY_SCOPE_GLOBAL,
+            GAKU_SWING_POLICY_ACQUIRE_EXCLUSIVE, &vidLease, &vidState) == GAKU_OK);
+        assert(vidState == GAKU_SWING_LEASE_ACTIVE);
+        GakuSwingPolicyRequestV1 vidReq{
+            GAKU_SWING_POLICY_VERSION, sizeof(GakuSwingPolicyRequestV1),
+            GAKU_SWING_POLICY_MODE_AUTO_SMOOTH, 60u,
+            GAKU_SWING_POLICY_FLAG_INTERPOLATE | GAKU_SWING_POLICY_FLAG_WARM_ON_SEEK, 4u, 1u,
+            nullptr, 0u, 0u
+        };
+        assert(polA.submitPolicy(polA.context, vidLease, &vidReq) == GAKU_OK);
+        assert(s_polMode == GAKU_SWING_POLICY_MODE_AUTO_SMOOTH && s_polSlots == 0u && s_polSeek > seekAfterStage);
+        assert(polA.getLeaseState(polA.context, stageLease, &stageState) == GAKU_OK &&
+               stageState == GAKU_SWING_LEASE_OVERRIDDEN);
+
+        assert(polA.releaseLease(polA.context, vidLease) == GAKU_OK);
+        assert(polA.getLeaseState(polA.context, stageLease, &stageState) == GAKU_OK &&
+               stageState == GAKU_SWING_LEASE_ACTIVE);
+        assert(s_polMode == GAKU_SWING_POLICY_MODE_FIXED_HZ && s_polSlots == 1u);
+
+        GakuSwingEffectivePolicyV1 eff{};
+        uint32_t reqSlots = 0, reqBytes = 0;
+        assert(polProv.queryEffectivePolicy(polProv.context, &eff, nullptr, 0, &reqSlots,
+            nullptr, 0, &reqBytes) == GAKU_E_SIZE);
+        assert(reqSlots == 1u && reqBytes == 4u);
+        std::array<GakuSwingSlotTargetV1, 2> outSlots{};
+        std::array<uint8_t, 16> outBinding{};
+        assert(polProv.queryEffectivePolicy(polProv.context, &eff, outSlots.data(), 2, &reqSlots,
+            outBinding.data(), 16, &reqBytes) == GAKU_OK);
+        assert(eff.slotCount == 1 && outSlots[0].listKey == slotList1 && outSlots[0].bindingSize == 4);
+        assert(memcmp(outSlots[0].bindingData, sampleBinding, 4) == 0);
+
+        GakuSwingRuntimeStatsV1 rstats{};
+        assert(polA.getRuntimeStats(polA.context, sizeof(rstats), &rstats) == GAKU_OK);
+        assert(rstats.available == 1u && rstats.steps == 42u && rstats.boundCount == 1u);
+        GakuSwingPolicySnapshotV1 psnap{};
+        assert(polA.getSnapshot(polA.context, sizeof(psnap), &psnap) == GAKU_OK);
+        assert(psnap.providerAvailable == 1u && psnap.activeLeaseCount == 1u && psnap.effectiveMode == GAKU_SWING_POLICY_MODE_FIXED_HZ);
+
+        assert(polA.releaseLease(polA.context, stageLease) == GAKU_OK);
+        assert(polProv.unregisterProvider(polProv.context, provReg) == GAKU_OK);
+        GakuLoader::SwingPhysics::ResetForTest();
+        GakuLoader::SwingPolicy::ResetForTest();
     }
 
     // --- Shutdown ----------------------------------------------------------

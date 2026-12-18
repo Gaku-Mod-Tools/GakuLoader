@@ -57,6 +57,7 @@
     <ClCompile Include="src\PluginHost.cpp" />
     <ClCompile Include="src\ActorEntry.cpp" />
     <ClCompile Include="src\CameraCoordinator.cpp" />
+    <ClCompile Include="src\SwingCoordinator.cpp" />
     <ClCompile Include="src\CameraRuntimeHooks.cpp" />
     <ClCompile Include="src\Trace.cpp" />
     <ClCompile Include="src\CrashTrace.cpp" />
@@ -81,6 +82,8 @@
     <ClInclude Include="include\GakuCameraAuthority.h" />
     <ClInclude Include="include\GakuRenderCoordination.h" />
     <ClInclude Include="include\GakuShadowPass.h" />
+    <ClInclude Include="include\GakuSwingPhysics.h" />
+    <ClInclude Include="include\GakuSwingPolicy.h" />
     <ClInclude Include="include\GakuSharedHooks.h" />
     <ClInclude Include="include\GakuPluginMetadata.h" />
     <ClInclude Include="include\GakuPluginManagement.h" />
@@ -113,6 +116,7 @@
     <ClInclude Include="src\DiagnosticBoundary.hpp" />
     <ClInclude Include="src\ActorEntry.hpp" />
     <ClInclude Include="src\CameraCoordinator.hpp" />
+    <ClInclude Include="src\SwingCoordinator.hpp" />
     <ClInclude Include="src\CameraRuntimeHooks.hpp" />
     <ClInclude Include="src\CrashTrace.hpp" />
     <ClInclude Include="src\ManagerBridge.hpp" />

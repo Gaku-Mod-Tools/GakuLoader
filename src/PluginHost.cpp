@@ -13,6 +13,7 @@
 #include "LogLevel.hpp"
 #include "ActorEntry.hpp"
 #include "CameraCoordinator.hpp"
+#include "SwingCoordinator.hpp"
 #include "DesktopUi.hpp"
 #include "DesktopDialogs.hpp"
 #include "Hotkeys.hpp"
@@ -1255,6 +1256,8 @@ void RetireOwner(PluginOwner* owner) {
     RenderCoord::RetireOwner(owner, owner->id.c_str());
     ShadowPass::RetireOwner(owner, owner->id.c_str());
     CameraCoord::RetireOwner(owner, owner->id.c_str());
+    SwingPhysics::RetireOwner(owner, owner->id.c_str());
+    SwingPolicy::RetireOwner(owner, owner->id.c_str());
     size_t hooksLeft = 0;
     {
         std::lock_guard<std::mutex> lock(g_servicesMutex);
@@ -1869,6 +1872,14 @@ GakuStatus QueryService(void* context, const char* name, uint32_t version, uint3
         if (!IsOwnerAccepting(context)) return GAKU_E_SHUTTING_DOWN;
         return ShadowPass::GetService(context, version, size, output);
     }
+    if (strcmp(name, GAKU_SERVICE_SWING_PHYSICS) == 0) {
+        if (!IsOwnerAccepting(context)) return GAKU_E_SHUTTING_DOWN;
+        return SwingPhysics::GetService(context, version, size, output);
+    }
+    if (strcmp(name, GAKU_SERVICE_SWING_POLICY) == 0) {
+        if (!IsOwnerAccepting(context)) return GAKU_E_SHUTTING_DOWN;
+        return SwingPolicy::GetService(context, version, size, output);
+    }
     std::lock_guard<std::mutex> lock(g_servicesMutex);
     if (!static_cast<PluginOwner*>(context)->accepting) return GAKU_E_SHUTTING_DOWN;
     const auto found = g_services.find(name);
@@ -2004,6 +2015,8 @@ void ShutdownOnMainThread() {
     RenderCoord::Shutdown();
     ShadowPass::Shutdown();
     CameraCoord::Shutdown();
+    SwingPhysics::Shutdown();
+    SwingPolicy::Shutdown();
     g_initialized = false;
     g_shutdownPlugin.store(nullptr, std::memory_order_relaxed);
     g_shutdownPhaseTick.store(GetTickCount64(), std::memory_order_relaxed);

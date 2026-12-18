@@ -37,6 +37,7 @@ $suites = @(
     [ordered]@{ name = 'docs'; script = 'tools\test-docs.ps1'; evidence = @() }
     [ordered]@{ name = 'desktop-appearance'; script = 'tools\test-desktop-appearance.ps1'; evidence = @('build\desktop-appearance-tests.log') }
     [ordered]@{ name = 'host'; script = 'tests\test-host.ps1'; evidence = @('build\host-contract-tests\report.json') }
+    [ordered]@{ name = 'swing-coordinator'; script = 'tests\test-swing-coordinator.ps1'; evidence = @('build\swing-coordinator-tests\report.json') }
     [ordered]@{ name = 'frame-pump'; script = 'tests\test-frame-pump.ps1'; evidence = @('build\frame-pump-tests\frame-pump-tests.log') }
     [ordered]@{ name = 'wndproc-chain'; script = 'tests\test-wndproc-chain.ps1'; evidence = @('build\wndproc-chain-tests\wndproc-chain-tests.log') }
     [ordered]@{ name = 'paths'; script = 'tests\test-paths.ps1'; evidence = @('build\paths-tests\report.json') }

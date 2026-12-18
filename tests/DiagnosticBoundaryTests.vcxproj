@@ -45,6 +45,7 @@
     <ClCompile Include="..\src\Hotkeys.cpp" />
     <ClCompile Include="..\src\ActorEntry.cpp" />
     <ClCompile Include="..\src\CameraCoordinator.cpp" />
+    <ClCompile Include="..\src\SwingCoordinator.cpp" />
     <ClCompile Include="..\src\Trace.cpp" />
     <ClCompile Include="..\src\CrashTrace.cpp" />
   </ItemGroup>
