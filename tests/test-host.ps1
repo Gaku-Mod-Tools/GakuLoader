@@ -92,6 +92,12 @@ $sessionsTotal = @(Get-Content -LiteralPath (Join-Path $testRoot 'GakuLoader\Log
     Where-Object { $_ -match '\[GakuLoader\] Session started$' })
 if ($sessionsTotal.Count -ne 2) { throw "Expected two Session started headers after two host runs on one log, got $($sessionsTotal.Count)" }
 
+# Each exit batch is one-shot. Run success and failure in separate hosts.
+foreach ($scenario in @('exit-batch', 'exit-batch-fail')) {
+    & $hostTests $testRoot $scenario
+    if ($LASTEXITCODE -ne 0) { throw "Host exit contract failed in $scenario" }
+}
+
 $report = [ordered]@{
     suite = 'host'
     result = 'PASS'

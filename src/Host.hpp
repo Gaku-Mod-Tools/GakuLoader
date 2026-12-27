@@ -78,6 +78,7 @@ struct LoadedPlugin {
 void Initialize(const std::filesystem::path& gameRoot, const std::filesystem::path& localRoot);
 // Early native activation: loads every enabled DLL and calls its activate
 // callback before the game runtime is resolvable. Never call from DllMain.
+void ArmGameDeviceProtection();
 void ActivatePlugins();
 // IL2CPP/GameAssembly became resolvable. Safe from a loader worker thread; the
 // plugin contract forbids managed-object work here.
@@ -141,6 +142,8 @@ struct DesktopHostSnapshot {
     uint32_t pendingUpdateCount{0};
     bool pendingCoreUpdater{false};
     std::string pendingUpdateSummary;
+    // Startup failures before a descriptor existed, independent of next-start settings.
+    std::vector<std::wstring> rejectedPluginFiles;
 };
 // Non-blocking copies and selected-panel dispatch; UI never borrows the list.
 bool SnapshotDesktopHost(DesktopHostSnapshot& output);
@@ -162,8 +165,8 @@ GakuStatus AcquireProcessLifetimeHostHook(void* target, void* detour, void** ori
 GakuStatus ReleaseHostHook(void* target);
 bool IsOwnerAccepting(void* owner) noexcept;
 void EnqueueHostMainTask(void (*callback)(void*), void* userData) noexcept;
-// Marks the process as leaving before plugin shutdown. Owner retirement then
-// leaves hook leases to DisableOwnedHooksForExit's single batched disable.
+// Main-thread exit only. Releases and owner retirement immediately bypass
+// ordinary detours; DisableOwnedHooksForExit restores the patches together.
 void BeginExitTeardown();
 void DisableOwnedHooksForExit();
 void NotifyDiagnosticLogObservers(int32_t logType, int32_t logOption,
@@ -196,6 +199,7 @@ bool PumpHotkeysForTest(const Hotkeys::PollContext& context);
 void SetHookEnableObserverForTest(void (*observer)(uint32_t enabledCount));
 void FailHookEnableForTest(uint32_t oneBasedIndex);
 void FailHookDisableForTest(void* target);
+void SetPresentHookTargetForTest(void* target);
 // Runs between the owner-acceptance check and the participant insert, inside
 // the same critical section. The interleave test parks here while another
 // thread retires the owner.

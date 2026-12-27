@@ -19,6 +19,7 @@
 #include "WebView2Ui.hpp"
 #include "ManagerBridge.hpp"
 #include "LoaderVersion.h"
+#include "LoaderUpdate.hpp"
 #include "GakuWebPanel.h"
 #include <windows.h>
 #include <shellapi.h>
@@ -475,10 +476,26 @@ UiMode ResolveUiMode() {
 #endif
 }
 
-std::filesystem::path ModuleDir() {
+HMODULE DesktopModule() {
     HMODULE self = nullptr;
     GetModuleHandleExW(GET_MODULE_HANDLE_EX_FLAG_FROM_ADDRESS | GET_MODULE_HANDLE_EX_FLAG_UNCHANGED_REFCOUNT,
-        reinterpret_cast<LPCWSTR>(&ModuleDir), &self);
+        reinterpret_cast<LPCWSTR>(&DesktopModule), &self);
+    return self;
+}
+
+HICON DesktopIcon(bool compactIcon) {
+    // The resources live in the loader DLL, never in the Unity executable.
+    if (HMODULE self = DesktopModule()) {
+        const int width = GetSystemMetrics(compactIcon ? SM_CXSMICON : SM_CXICON);
+        const int height = GetSystemMetrics(compactIcon ? SM_CYSMICON : SM_CYICON);
+        if (auto icon = LoadImageW(self, L"GAKULOADERMARK", IMAGE_ICON, width, height, LR_SHARED))
+            return static_cast<HICON>(icon);
+    }
+    return LoadIconW(nullptr, MAKEINTRESOURCEW(32512));
+}
+
+std::filesystem::path ModuleDir() {
+    HMODULE self = DesktopModule();
     wchar_t path[32768]{};
     const DWORD length = GetModuleFileNameW(self, path, ARRAYSIZE(path));
     if (!length || length >= ARRAYSIZE(path)) return {};
@@ -500,7 +517,7 @@ void ShowControlWindow(HWND window) {
 void UpdateTray(HWND window, bool add) {
     NOTIFYICONDATAW icon{}; icon.cbSize = sizeof(icon); icon.hWnd = window; icon.uID = 1;
     icon.uFlags = NIF_ICON | NIF_MESSAGE | NIF_TIP; icon.uCallbackMessage = kTray;
-    icon.hIcon = LoadIconW(nullptr, MAKEINTRESOURCEW(32512));
+    icon.hIcon = DesktopIcon(true);
     lstrcpynW(icon.szTip, ManagerStrings::OpenControls(), ARRAYSIZE(icon.szTip));
     if (add) {
         const bool placed = Shell_NotifyIconW(g_trayAdded ? NIM_MODIFY : NIM_ADD, &icon) != FALSE;
@@ -1302,19 +1319,6 @@ void DrawSettingsPage(const DesktopHostSnapshot& snapshot) {
         console = ReadConfigFlag(ConfigPath(), L"host", L"console", false);
         trace = ReadConfigFlag(ConfigPath(), L"diagnostics", L"trace", false); loaded = true;
     };
-    ImGui::TextWrapped("%s", T(Key::NextStart)); ImGui::Spacing();
-    ImGui::BeginDisabled(!loaded);
-    if (ImGui::Checkbox(T(Key::Console), &console)) g_managerAction = [] {
-        g_saveFailed = !WriteConfigValue(ConfigPath(), L"host", L"console", console ? L"true" : L"false");
-        if (g_saveFailed) console = !console;
-    };
-    InspectUiItem("settings.Console", console ? "true" : "false");
-    if (ImGui::Checkbox(T(Key::Trace), &trace)) g_managerAction = [] {
-        g_saveFailed = !WriteConfigValue(ConfigPath(), L"diagnostics", L"trace", trace ? L"true" : L"false");
-        if (g_saveFailed) trace = !trace;
-    };
-    InspectUiItem("settings.Trace", trace ? "true" : "false");
-    ImGui::EndDisabled();
     struct PluginSetting { std::wstring filename; std::string label; bool enabled; };
     static std::vector<PluginSetting> plugins;
     static std::vector<std::wstring> knownFiles;
@@ -1333,8 +1337,6 @@ void DrawSettingsPage(const DesktopHostSnapshot& snapshot) {
             knownConfigGen = gen;
         };
     }
-    ImGui::Spacing(); ImGui::Separator(); ImGui::TextUnformatted(T(Key::PluginEnable));
-    ImGui::TextWrapped("%s", T(Key::PluginEnableHelp));
     const auto findPanelByFilename = [&snapshot](const std::string& filename) -> const DesktopPluginPanel* {
         for (const auto& entry : snapshot.plugins) {
             if (!entry.dllFilename.empty() && _stricmp(entry.dllFilename.c_str(), filename.c_str()) == 0) {
@@ -1353,22 +1355,40 @@ void DrawSettingsPage(const DesktopHostSnapshot& snapshot) {
         }
         return loadState != GAKU_PLUGIN_STATE_DISABLED;
     };
-    for (size_t i = 0; i < plugins.size(); ++i) {
+    const auto drawSetting = [&](size_t i, bool isVr) {
         auto& plugin = plugins[i];
-        if (ImGui::Checkbox(plugin.label.c_str(), &plugin.enabled)) g_managerAction = [i] {
+        const auto label = isVr ? Label(Key::VrPlugin, "VRify") : plugin.label;
+        if (ImGui::Checkbox(label.c_str(), &plugin.enabled)) g_managerAction = [i] {
             auto& value = plugins[i];
             g_saveFailed = !WriteConfigValue(ConfigPath(), L"plugins", value.filename.c_str(),
                 value.enabled ? L"true" : L"false");
             if (g_saveFailed) value.enabled = !value.enabled;
         };
-        InspectUiItem("settings.Plugin", plugin.label.c_str());
-
         const DesktopPluginPanel* matched = findPanelByFilename(plugin.label);
+        if (isVr) {
+            InspectUiItem("settings.VRify", plugin.enabled ? "true" : "false");
+            const bool failed = matched ? matched->failed || matched->loadState == GAKU_PLUGIN_STATE_FAILED :
+                std::find(snapshot.rejectedPluginFiles.begin(), snapshot.rejectedPluginFiles.end(),
+                    plugin.filename) != snapshot.rejectedPluginFiles.end();
+            const bool active = matched && matched->activated;
+            const Key status = failed ? (plugin.enabled ? Key::VrRetry : Key::VrFailedOff) :
+                active ? (plugin.enabled ? Key::VrLoaded : Key::VrPendingOff) :
+                         (plugin.enabled ? Key::VrPendingOn : Key::VrUnloaded);
+            if (matched && !matched->version.empty()) {
+                ImGui::SameLine();
+                ImGui::TextDisabled("%s", ManagerStrings::FormatVersion(matched->version).c_str());
+            }
+            ImGui::TextWrapped("%s", T(status));
+            InspectUiItem("settings.VRifyState", T(status));
+        } else {
+            InspectUiItem("settings.Plugin", plugin.label.c_str());
+            if (matched) {
+                ImGui::SameLine();
+                ImGui::TextDisabled("%s %s", matched->name.c_str(),
+                    ManagerStrings::FormatVersion(matched->version).c_str());
+            }
+        }
         if (matched) {
-            ImGui::SameLine();
-            ImGui::TextDisabled("%s %s", matched->name.c_str(),
-                ManagerStrings::FormatVersion(matched->version).c_str());
-
             std::string dependents;
             for (const auto& other : snapshot.plugins) {
                 if (other.id == matched->id) continue;
@@ -1404,6 +1424,33 @@ void DrawSettingsPage(const DesktopHostSnapshot& snapshot) {
                 ImGui::Unindent();
             }
         }
+    };
+    // Promote the existing file setting rather than creating a second switch.
+    // Disabled DLLs have no descriptor, but remain in the discovery list.
+    const auto vr = std::find_if(plugins.begin(), plugins.end(), [](const PluginSetting& entry) {
+        return _wcsicmp(entry.filename.c_str(), L"GakuVRify.dll") == 0;
+    });
+    if (vr != plugins.end()) {
+        drawSetting(static_cast<size_t>(vr - plugins.begin()), true);
+        ImGui::Spacing(); ImGui::Separator(); ImGui::Spacing();
+    }
+    ImGui::TextWrapped("%s", T(Key::NextStart)); ImGui::Spacing();
+    ImGui::BeginDisabled(!loaded);
+    if (ImGui::Checkbox(T(Key::Console), &console)) g_managerAction = [] {
+        g_saveFailed = !WriteConfigValue(ConfigPath(), L"host", L"console", console ? L"true" : L"false");
+        if (g_saveFailed) console = !console;
+    };
+    InspectUiItem("settings.Console", console ? "true" : "false");
+    if (ImGui::Checkbox(T(Key::Trace), &trace)) g_managerAction = [] {
+        g_saveFailed = !WriteConfigValue(ConfigPath(), L"diagnostics", L"trace", trace ? L"true" : L"false");
+        if (g_saveFailed) trace = !trace;
+    };
+    InspectUiItem("settings.Trace", trace ? "true" : "false");
+    ImGui::EndDisabled();
+    ImGui::Spacing(); ImGui::Separator(); ImGui::TextUnformatted(T(Key::PluginEnable));
+    ImGui::TextWrapped("%s", T(Key::PluginEnableHelp));
+    for (size_t i = 0; i < plugins.size(); ++i) {
+        if (plugins.begin() + i != vr) drawSetting(i, false);
     }
 }
 void DrawManagerPage(const DesktopHostSnapshot& snapshot) {
@@ -1625,14 +1672,50 @@ void DrawHostShell(bool pluginGateHeld) {
     }
     {
         const char* const versionText = "v" GAKULOADER_VERSION_STRING;
+        static LoaderUpdate::Check update;
+        const auto* check = T(Key::CheckLoader);
         const float versionWidth = ImGui::CalcTextSize(versionText).x;
+        const float checkWidth = ImGui::CalcTextSize(check).x + 2 * ImGui::GetStyle().FramePadding.x
+            + ImGui::GetStyle().ItemSpacing.x;
         ImGui::SameLine();
         const float avail = ImGui::GetContentRegionAvail().x;
-        if (avail > versionWidth) {
-            ImGui::SetCursorPosX(ImGui::GetCursorPosX() + (avail - versionWidth));
+        const bool compact = avail < versionWidth + checkWidth;
+        const float width = compact ? versionWidth : versionWidth + checkWidth;
+        if (avail > width) ImGui::SetCursorPosX(ImGui::GetCursorPosX() + avail - width);
+        if (!compact) {
+            if (ImGui::SmallButton(check)) {
+                ImGui::OpenPopup("##LoaderRelease");
+                update.Start();
+            }
+            InspectUiItem("footer.CheckLoader");
+            ImGui::SameLine();
         }
         ImGui::TextDisabled("%s", versionText);
+        if (compact && ImGui::IsItemHovered()) {
+            ImGui::SetTooltip("%s", check);
+            if (ImGui::IsMouseClicked(ImGuiMouseButton_Left)) {
+                ImGui::OpenPopup("##LoaderRelease");
+                update.Start();
+            }
+        }
         InspectUiItem("footer.Version", versionText);
+        if (ImGui::BeginPopup("##LoaderRelease")) {
+            using LoaderUpdate::State;
+            const auto result = update.Read();
+            ImGui::Text("GakuLoader %s", versionText);
+            ImGui::Separator();
+            if (result.state == State::Checking) ImGui::TextUnformatted(T(Key::CheckingLoader));
+            else if (result.state == State::Failed) ImGui::TextUnformatted(T(Key::LoaderFailed));
+            else {
+                const auto key = result.state == State::Available ? Key::LoaderAvailable :
+                    result.state == State::Ahead ? Key::LoaderAhead : Key::LoaderCurrent;
+                ImGui::Text("%s  %s", T(key), result.tag.c_str());
+            }
+            InspectUiItem("footer.ReleaseResult", result.tag.c_str());
+            if (ImGui::Button(T(Key::ReleasePage)))
+                QueueOpenExternalUrl("https://github.com/Gaku-Mod-Tools/GakuLoader/releases/latest");
+            ImGui::EndPopup();
+        }
     }
     ImGui::End();
 }
@@ -2251,7 +2334,8 @@ DWORD WorkerBody() {
     const HINSTANCE instance = GetModuleHandleW(nullptr);
     WNDCLASSEXW cls{}; cls.cbSize = sizeof(cls); cls.hInstance = instance; cls.lpfnWndProc = WindowProc;
     cls.lpszClassName = kWindowClass; cls.hCursor = LoadCursorW(nullptr, MAKEINTRESOURCEW(32512));
-    cls.hIcon = LoadIconW(nullptr, MAKEINTRESOURCEW(32512));
+    cls.hIcon = DesktopIcon(false);
+    cls.hIconSm = DesktopIcon(true);
     if (!RegisterClassExW(&cls)) {
         LogWarn("[DesktopUI] independent window registration failed Win32=%lu", GetLastError());
         g_stop = true; DesktopDialogs::Shutdown(); return 0;

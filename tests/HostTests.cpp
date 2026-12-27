@@ -11,6 +11,7 @@
 #include "DesktopUi.hpp"
 #include "GakuFixtureContract.hpp"
 #include "GakuProcessLifetimeHooks.h"
+#include <MinHook.h>
 #include <cassert>
 #include <atomic>
 #include <thread>
@@ -80,6 +81,13 @@ int RetireFailDetour2(int value) { return retireFailOriginal(value) + 4000; }
 int BatchRollbackQuarantineDetour(int value) { return batchRbQuarantineOrig(value) + 5000; }
 int BatchRollbackCleanDetour(int value) { return batchRbCleanOrig(value) + 6000; }
 int BatchRollbackFailDetour(int value) { return batchRbFailOrig(value) + 7000; }
+using TestPresentFn = HRESULT(STDMETHODCALLTYPE*)(void*, UINT, UINT);
+TestPresentFn presentNextA = nullptr, presentNextB = nullptr;
+GAKU_NOINLINE HRESULT STDMETHODCALLTYPE TestPresent(void*, UINT sync, UINT flags) {
+    volatile HRESULT result = sync + flags + 1; return result;
+}
+HRESULT STDMETHODCALLTYPE PresentA(void* p, UINT sync, UINT flags) { return presentNextA(p, sync, flags) + 10; }
+HRESULT STDMETHODCALLTYPE PresentB(void* p, UINT sync, UINT flags) { return presentNextB(p, sync, flags) + 20; }
 void FirstEnabled(uint32_t count) {
     if (count == 1) {
         assert(batchOriginalA && batchOriginalB);
@@ -453,6 +461,67 @@ int wmain(int argc, wchar_t** argv) {
     assert(plugins[1].host.queryService(plugins[1].host.hostContext, GAKU_SERVICE_LIFECYCLE,
         1, sizeof(lifecycleB), &lifecycleB) == GAKU_OK);
     assert(!lifecycleA.isStopping(lifecycleA.context) && !lifecycleB.isStopping(lifecycleB.context));
+
+    if (argc == 3 && (std::wcscmp(argv[2], L"exit-batch") == 0 ||
+                      std::wcscmp(argv[2], L"exit-batch-fail") == 0)) {
+        const bool failBatch = std::wcscmp(argv[2], L"exit-batch-fail") == 0;
+        assert(GakuLoader::BindMainThread(GetCurrentThreadId()));
+        GakuHookService hooks[2]{};
+        for (size_t i = 0; i < 2; ++i) {
+            const auto& host = plugins[i].host;
+            assert(host.queryService(host.hostContext, GAKU_SERVICE_HOOKS,
+                1, sizeof(hooks[i]), &hooks[i]) == GAKU_OK);
+        }
+        GakuHookRequest pair[]{
+            {reinterpret_cast<void*>(&BatchTargetA), reinterpret_cast<void*>(&BatchDetourA), reinterpret_cast<void**>(&batchOriginalA)},
+            {reinterpret_cast<void*>(&BatchTargetB), reinterpret_cast<void*>(&BatchDetourB), reinterpret_cast<void**>(&batchOriginalB)}
+        };
+        auto* hostTarget = reinterpret_cast<void*>(&ReclaimAfterRetireTarget);
+        auto* present = reinterpret_cast<void*>(&TestPresent);
+        GakuLoader::SetPresentHookTargetForTest(present);
+        auto& first = hooks[0];
+        auto& second = hooks[1];
+        assert(first.acquireBatch(first.context, 2, pair) == GAKU_OK);
+        assert(first.acquire(first.context, present, reinterpret_cast<void*>(&PresentA), reinterpret_cast<void**>(&presentNextA)) == GAKU_OK);
+        assert(second.acquire(second.context, present, reinterpret_cast<void*>(&PresentB), reinterpret_cast<void**>(&presentNextB)) == GAKU_OK);
+        assert(TestPresent(nullptr, 1, 2) == 34);
+        assert(GakuLoader::AcquireHostHook(hostTarget, reinterpret_cast<void*>(&ReclaimDetour1),
+            reinterpret_cast<void**>(&reclaimOriginal)) == GAKU_OK);
+        assert(GakuLoader::AcquireProcessLifetimeHostHook(reinterpret_cast<void*>(&PersistentTarget),
+            reinterpret_cast<void*>(&PersistentDetour), reinterpret_cast<void**>(&persistentOriginal)) == GAKU_OK);
+        assert(BatchTargetA(4) == 113 && BatchTargetB(4) == 207 && ReclaimAfterRetireTarget(4) == 1021);
+
+        GakuLoader::RequestShutdown(); // a request alone must still release synchronously
+        GakuLoader::FailHookDisableForTest(pair[0].target);
+        assert(first.release(first.context, pair[0].target) == GAKU_E_INTERNAL && BatchTargetA(4) == 113);
+        GakuLoader::BeginExitTeardown();
+        assert(second.release(second.context, pair[0].target) == GAKU_E_CONFLICT);
+        assert(first.release(first.context, pair[0].target) == GAKU_OK && BatchTargetA(4) == 6);
+        assert(first.release(first.context, pair[0].target) == GAKU_E_UNAVAILABLE);
+        assert(first.acquireBatch(first.context, 2, pair) == GAKU_E_SHUTTING_DOWN);
+        assert(GakuLoader::ReleaseHostHook(hostTarget) == GAKU_OK && ReclaimAfterRetireTarget(4) == 21);
+        assert(first.release(first.context, present) == GAKU_OK && TestPresent(nullptr, 1, 2) == 24);
+        assert(second.release(second.context, present) == GAKU_OK && TestPresent(nullptr, 1, 2) == 4);
+        assert(BatchTargetB(4) == 207);
+        GakuLoader::Shutdown(); // retire B without an explicit release
+        assert(BatchTargetB(4) == 7 && PersistentTarget(4) == 25);
+
+        // The patches, but none of the ordinary detours, are still live.
+        void* targets[]{pair[0].target, pair[1].target, hostTarget, present};
+        for (auto* target : targets) assert(MH_EnableHook(target) == MH_ERROR_ENABLED);
+        if (!failBatch) GakuLoader::FailHookDisableForTest(nullptr);
+        GakuLoader::DisableOwnedHooksForExit();
+        GakuLoader::DisableOwnedHooksForExit();
+        assert(BatchTargetA(4) == 6 && BatchTargetB(4) == 7 && batchOriginalA(4) == 6);
+        assert(PersistentTarget(4) == 25 && TestPresent(nullptr, 1, 2) == 4);
+        for (auto* target : targets) {
+            if (failBatch) assert(MH_EnableHook(target) == MH_ERROR_ENABLED);
+            else assert(MH_DisableHook(target) == MH_ERROR_DISABLED);
+        }
+        puts(failBatch ? "PASS: failed exit batch remains pass-through" :
+            "PASS: explicit release, retirement, shared Present and host hooks bypass before one exit batch");
+        return 0;
+    }
 
     if (argc == 3 && std::wcscmp(argv[2], L"cancel-runtime") == 0) {
         const auto waitForStop = reinterpret_cast<FixtureBlockFn>(GetProcAddress(moduleA, "GakuFixture_WaitRuntimeForStop"));

@@ -806,13 +806,15 @@ void DisableAllHooksForExit() {
     // Runtime-ready callbacks may be waiting for cancellable native work.
     // Publish the stop signal before joining that worker or waiting for its gate.
     RequestShutdown();
+    // Cover explicit releases from the desktop, camera and runtime hooks too.
+    // RequestShutdown alone (e.g. on a watchdog thread) must not enter this mode.
+    BeginExitTeardown();
     DesktopUi::Shutdown(); // drain render callbacks before taking lifecycle mutex
     // This thread attached itself to the IL2CPP domain so plugins could resolve
     // metadata at runtime-ready. il2cpp_shutdown waits for every attached thread
     // to detach, so leaving it alive keeps the player in shutdown forever:
     // window intact, no CPU, no further log lines. Stop it before Application.Quit.
     ShutdownHooks();
-    BeginExitTeardown();
     Shutdown();
     DisableOwnedHooksForExit();
 }

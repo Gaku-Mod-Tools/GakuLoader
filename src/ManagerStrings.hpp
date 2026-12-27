@@ -50,6 +50,8 @@ enum class Key {
     StatusOptionalSelfCycleDegraded, StatusOptionalCycleDegraded,
     DiagWebPanelAssetsUnavailable, DiagWebPanelConfigInvalid,
     DiagWebPanelAssetsDirMissing, DiagWebPanelEntryMissing,
+    VrPlugin, VrLoaded, VrUnloaded, VrPendingOn, VrPendingOff, VrRetry, VrFailedOff,
+    CheckLoader, CheckingLoader, LoaderFailed, LoaderCurrent, LoaderAhead, LoaderAvailable,
     CountKeys
 };
 inline const char* Text(Key key) {
@@ -174,7 +176,20 @@ inline const char* Text(Key key) {
         {"Web panel assets are unavailable (status {0}).", "Web 面板资源不可用（状态 {0}）。", "Web 面板資源無法使用（狀態 {0}）。", "Web パネルのアセットを利用できません（状態 {0}）。"},
         {"WebView2 panel assets configuration is invalid.", "WebView2 面板资源配置无效。", "WebView2 面板資源設定無效。", "WebView2 パネルのアセット設定が無効です。"},
         {"Web panel assets directory is missing.", "Web 面板资源目录不存在。", "Web 面板資源目錄不存在。", "Web パネルのアセットディレクトリが見つかりません。"},
-        {"Web panel entry document is missing.", "Web 面板入口页面不存在。", "Web 面板入口頁面不存在。", "Web パネルのエントリーページが見つかりません。"}
+        {"Web panel entry document is missing.", "Web 面板入口页面不存在。", "Web 面板入口頁面不存在。", "Web パネルのエントリーページが見つかりません。"},
+        {"Enable VR plugin (GakuVRify)", "启用 VR 插件（GakuVRify）", "啟用 VR 外掛程式（GakuVRify）", "VR プラグイン（GakuVRify）を有効にする"},
+        {"Loaded this session. Restart the game to apply changes.", "本次已加载。修改后请重启游戏。", "本次已載入。變更後請重新啟動遊戲。", "今回は読み込み済みです。変更後はゲームを再起動してください。"},
+        {"Not loaded this session. Restart the game to apply changes.", "本次未加载。修改后请重启游戏。", "本次未載入。變更後請重新啟動遊戲。", "今回は未読み込みです。変更後はゲームを再起動してください。"},
+        {"Not loaded this session. Will enable on game restart.", "本次未加载。重启游戏后将启用。", "本次未載入。重新啟動遊戲後將啟用。", "今回は未読み込みです。ゲームの再起動後に有効になります。"},
+        {"Loaded this session. Will disable on game restart.", "本次已加载。重启游戏后将关闭。", "本次已載入。重新啟動遊戲後將停用。", "今回は読み込み済みです。ゲームの再起動後に無効になります。"},
+        {"Load failed this session. Will retry on game restart.", "本次加载失败。重启游戏后将重试。", "本次載入失敗。重新啟動遊戲後將重試。", "今回は読み込みに失敗しました。ゲームの再起動後に再試行します。"},
+        {"Load failed this session. Will stay off on game restart.", "本次加载失败。重启游戏后将保持关闭。", "本次載入失敗。重新啟動遊戲後將保持停用。", "今回は読み込みに失敗しました。ゲームの再起動後も無効のままです。"},
+        {"Check for updates", "检查更新", "檢查更新", "更新を確認"},
+        {"Checking GakuLoader...", "正在检查 GakuLoader…", "正在檢查 GakuLoader…", "GakuLoader を確認中…"},
+        {"Check failed. Try again later.", "检查失败，请稍后重试。", "檢查失敗，請稍後重試。", "確認できません。後でもう一度お試しください。"},
+        {"Up to date", "已是最新版", "已是最新版", "最新版です"},
+        {"Local version is newer. Latest release", "本地版本较新，线上正式版", "本機版本較新，線上正式版", "ローカル版の方が新しいです。最新の正式版"},
+        {"Update available", "发现新版本", "發現新版本", "新しいバージョンがあります"}
     };
     static_assert(sizeof(strings) / sizeof(strings[0]) == static_cast<size_t>(Key::CountKeys));
     const uint32_t language = LanguageSettings::Current();

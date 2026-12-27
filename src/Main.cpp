@@ -109,6 +109,7 @@ DWORD WINAPI LoaderStartupThread(LPVOID) {
         GakuLoader::DesktopUi::Initialize();
         // Early native activation: no Unity, no Vuplex, no IL2CPP. This thread
         // is not the Windows loader lock, so plugin DllMain may load modules.
+        GakuLoader::ArmGameDeviceProtection();
         GakuLoader::ActivatePlugins();
     } catch (const std::exception& exception) {
         GakuLoader::LogError("Exception during loader startup: %s", exception.what());

@@ -7,6 +7,7 @@
 // See LICENSE and LICENSES/GakuLoader-Plugin-Exception.txt.
 
 #include "Host.hpp"
+#include "GameDevice.hpp"
 #include "HostContracts.hpp"
 #include "HostConfig.hpp"
 #include "LoaderVersion.h"
@@ -47,6 +48,7 @@
 namespace GakuLoader {
 namespace {
 std::vector<std::wstring> g_pluginFiles;
+std::vector<std::wstring> g_rejectedPluginFiles;
 std::vector<std::wstring> g_auxiliaryFiles;
 struct PluginOwner {
     std::string id;
@@ -120,6 +122,7 @@ struct SwapChainChannel {
     void* realOriginal{nullptr};
     bool hookCreated{false};
     bool hookEnabled{false};
+    bool deviceGuard{false}; // root remains armed even without plugin slots
     std::array<SwapChainSlot, kMaxSwapChainSlots> slots{};
     std::array<uint8_t, kMaxSwapChainSlots> order{};
     uint8_t orderCount{0};
@@ -175,7 +178,20 @@ void* NextSwapChainTarget(const SwapChainSnapshot& snap, uint8_t currentSlotId) 
     return snap.realOriginal;
 }
 
+void ProtectUnityDevice(IDXGISwapChain* chain, const char* path) {
+    HWND window = nullptr;
+    const auto result = GameDevice::Protect(chain, window);
+    using State = GameDevice::State;
+    if (result == State::Protected || result == State::AlreadyProtected)
+        LogInfo("[GameD3D11] %s hwnd=%p thread=%lu multithread before=%d after=1",
+            path, static_cast<void*>(window), GetCurrentThreadId(), int(result == State::AlreadyProtected));
+    else if (result == State::Unsupported || result == State::Failed)
+        LogWarn("[GameD3D11] %s hwnd=%p multithread protection %s",
+            path, static_cast<void*>(window), result == State::Unsupported ? "unsupported" : "failed");
+}
+
 HRESULT STDMETHODCALLTYPE RootSwapPresent(IDXGISwapChain* chain, UINT sync, UINT flags) {
+    ProtectUnityDevice(chain, "Present");
     const auto snap = CaptureSwapChainSnapshot(static_cast<size_t>(SwapChainKind::Present));
     ScopedSwapChainSnapshot<static_cast<size_t>(SwapChainKind::Present)> scope(snap);
     void* entry = snap.count > 0 ? snap.detours[0] : snap.realOriginal;
@@ -184,6 +200,7 @@ HRESULT STDMETHODCALLTYPE RootSwapPresent(IDXGISwapChain* chain, UINT sync, UINT
 
 HRESULT STDMETHODCALLTYPE RootSwapResizeBuffers(
     IDXGISwapChain* chain, UINT count, UINT width, UINT height, DXGI_FORMAT format, UINT flags) {
+    ProtectUnityDevice(chain, "ResizeBuffers");
     const auto snap = CaptureSwapChainSnapshot(static_cast<size_t>(SwapChainKind::ResizeBuffers));
     ScopedSwapChainSnapshot<static_cast<size_t>(SwapChainKind::ResizeBuffers)> scope(snap);
     void* entry = snap.count > 0 ? snap.detours[0] : snap.realOriginal;
@@ -192,6 +209,7 @@ HRESULT STDMETHODCALLTYPE RootSwapResizeBuffers(
 
 HRESULT STDMETHODCALLTYPE RootSwapPresent1(
     IDXGISwapChain1* chain, UINT sync, UINT flags, const DXGI_PRESENT_PARAMETERS* params) {
+    ProtectUnityDevice(chain, "Present1");
     const auto snap = CaptureSwapChainSnapshot(static_cast<size_t>(SwapChainKind::Present1));
     ScopedSwapChainSnapshot<static_cast<size_t>(SwapChainKind::Present1)> scope(snap);
     void* entry = snap.count > 0 ? snap.detours[0] : snap.realOriginal;
@@ -515,6 +533,7 @@ void PublishDesktopHostSnapshot() {
     result->activated = g_activated;
     result->shuttingDown = g_shutdownRequested.load(std::memory_order_acquire);
     result->pluginFiles = g_pluginFiles;
+    result->rejectedPluginFiles = g_rejectedPluginFiles;
     result->auxiliaryFiles = g_auxiliaryFiles;
     result->plugins.reserve(g_plugins.size());
     for (const auto& plugin : g_plugins) {
@@ -552,10 +571,10 @@ void PublishDesktopHostSnapshot() {
     }
     g_desktopSnapshot.store(std::move(result), std::memory_order_release);
 }
-// Set before plugin shutdown when the process is leaving. Owner retirement then
-// leaves its hook leases to one batched disable instead of freezing the process
-// once per target.
+// Only the irreversible exit path may defer patch removal to the final batch.
 std::atomic_bool g_exitTeardown{false};
+std::atomic_bool g_exitBatchStarted{false};
+size_t g_deferredExitReleases = 0; // under g_servicesMutex
 std::atomic<const char*> g_shutdownPhase{"not-started"};
 std::atomic<const char*> g_shutdownPlugin{nullptr};
 // Acceptance counters: only read by the trace summary, never by dispatch.
@@ -656,7 +675,8 @@ void WriteLineLocked(const std::string& line, LogLevel::Level level) {
     if (FILE* file = LogFileLocked()) {
         fprintf(file, "%s\n", line.c_str());
         ++g_logLinesSinceFlush;
-        FlushLogLocked(level >= LogLevel::Level::Warn);
+        // No subsequent frame is guaranteed to flush the last quit diagnostics.
+        FlushLogLocked(level >= LogLevel::Level::Warn || g_exitTeardown.load(std::memory_order_relaxed));
     }
     // Never route mod diagnostics through Unity Debug, Player.log or a shared
     // OutputDebugString sink. Official reporting suppression is a separate hook.
@@ -756,18 +776,8 @@ GakuStatus Enqueue(void* context, GakuTaskFn callback, void* userData) {
     g_tasks.push_back({owner, callback, userData});
     return GAKU_OK;
 }
-GakuStatus AcquireSwapChainHookLocked(
-    PluginOwner* owner, size_t kindIndex, void* detour, void** original, bool overlayTail, bool processLifetime) {
+GakuStatus EnsureSwapChainHookLocked(size_t kindIndex) {
     auto& ch = g_swapChannels[kindIndex];
-    int existingIndex = -1;
-    int freeIndex = -1;
-    for (int i = 0; i < static_cast<int>(kMaxSwapChainSlots); ++i) {
-        if (ch.slots[i].owner == owner) { existingIndex = i; break; }
-        if (!ch.slots[i].owner && freeIndex < 0) freeIndex = i;
-    }
-    const int slotIndex = existingIndex >= 0 ? existingIndex : freeIndex;
-    if (slotIndex < 0) return GAKU_E_LIMIT;
-    if (existingIndex >= 0 && ch.slots[slotIndex].enabled) return GAKU_E_CONFLICT;
     if (!ch.hookCreated) {
         const auto initialized = MH_Initialize();
         if (initialized != MH_OK && initialized != MH_ERROR_ALREADY_INITIALIZED) return GAKU_E_INTERNAL;
@@ -780,6 +790,22 @@ GakuStatus AcquireSwapChainHookLocked(
         ch.hookCreated = true;
         ReleaseSRWLockExclusive(&g_swapChainLock);
     }
+    return GAKU_OK;
+}
+GakuStatus AcquireSwapChainHookLocked(
+    PluginOwner* owner, size_t kindIndex, void* detour, void** original, bool overlayTail, bool processLifetime) {
+    auto& ch = g_swapChannels[kindIndex];
+    int existingIndex = -1;
+    int freeIndex = -1;
+    for (int i = 0; i < static_cast<int>(kMaxSwapChainSlots); ++i) {
+        if (ch.slots[i].owner == owner) { existingIndex = i; break; }
+        if (!ch.slots[i].owner && freeIndex < 0) freeIndex = i;
+    }
+    const int slotIndex = existingIndex >= 0 ? existingIndex : freeIndex;
+    if (slotIndex < 0) return GAKU_E_LIMIT;
+    if (existingIndex >= 0 && ch.slots[slotIndex].enabled) return GAKU_E_CONFLICT;
+    const auto created = EnsureSwapChainHookLocked(kindIndex);
+    if (created != GAKU_OK) return created;
     *original = SwapChainStubFor(kindIndex, static_cast<size_t>(slotIndex));
     {
         AcquireSRWLockExclusive(&g_swapChainLock);
@@ -848,12 +874,20 @@ MH_STATUS DisableHookTarget(void* target) {
 #endif
     return MH_DisableHook(target);
 }
-void DisarmHookLeaseLocked(HookLease& lease) {
-    lease.enabled = false;
+void BypassHookLeaseLocked(HookLease& lease) {
+    // The relay and its original trampoline both live until process exit.
+    // Redirect new calls now, even if the final patch operation fails. Already
+    // dispatched calls have the same lifetime rules as an ordinary release.
+    if (lease.slot) lease.slot->detour.store(lease.original, std::memory_order_release);
     lease.owner = nullptr;
     lease.detour = nullptr;
+    // Keep enabled true while the patch is still installed, so the exit batch
+    // can find it. The absent owner prevents a second logical release.
+}
+void DisarmHookLeaseLocked(HookLease& lease) {
+    BypassHookLeaseLocked(lease);
+    lease.enabled = false;
     lease.processLifetime = false;
-    if (lease.slot) lease.slot->detour.store(lease.original, std::memory_order_release);
 }
 void QuarantineHookLeaseLocked(HookLease& lease) {
     lease.quarantined = true;
@@ -868,7 +902,7 @@ GakuStatus AcquireHookImpl(void* context, void* target, void* detour, void** ori
     if (MayBeSwapChainTarget(target)) ProbeSwapChainTargetsOnce();
     std::lock_guard<std::mutex> lock(g_servicesMutex);
     auto* owner = static_cast<PluginOwner*>(context);
-    if (!owner->accepting) return GAKU_E_SHUTTING_DOWN;
+    if (!owner->accepting || g_exitTeardown.load(std::memory_order_acquire)) return GAKU_E_SHUTTING_DOWN;
     size_t swapKindIndex = 0;
     if (FindSwapChainChannel(target, swapKindIndex)) {
         return AcquireSwapChainHookLocked(owner, swapKindIndex, detour, original, false, processLifetime);
@@ -941,7 +975,7 @@ GakuStatus AcquireBatch(void* context, uint32_t count, const GakuHookRequest* re
     }
     std::lock_guard<std::mutex> lock(g_servicesMutex);
     auto* owner = static_cast<PluginOwner*>(context);
-    if (!owner->accepting) return GAKU_E_SHUTTING_DOWN;
+    if (!owner->accepting || g_exitTeardown.load(std::memory_order_acquire)) return GAKU_E_SHUTTING_DOWN;
     struct ClassifiedRequest {
         bool isSwapChain{false};
         size_t swapKindIndex{0};
@@ -1194,10 +1228,15 @@ GakuStatus ReleaseHook(void* context, void* target) {
             AcquireSRWLockExclusive(&g_swapChainLock);
             ch.slots[foundIdx].enabled = false;
             RebuildSwapChainOrderLocked(ch);
-            shouldDisableTarget = ch.hookEnabled && !ChannelHasEnabledSlotsLocked(ch);
+            shouldDisableTarget = ch.hookEnabled && !ch.deviceGuard && !ChannelHasEnabledSlotsLocked(ch);
             ReleaseSRWLockExclusive(&g_swapChainLock);
         }
-        if (shouldDisableTarget) {
+        // Updating the order above already removes this participant from new
+        // snapshots. Leave the empty channel routing to its real original.
+        if (shouldDisableTarget && !ch.slots[foundIdx].processLifetime &&
+            g_exitTeardown.load(std::memory_order_acquire)) {
+            ++g_deferredExitReleases;
+        } else if (shouldDisableTarget) {
             const auto status = DisableHookTarget(target);
             if (status != MH_OK && status != MH_ERROR_DISABLED) return GAKU_E_INTERNAL;
             ch.hookEnabled = false;
@@ -1206,12 +1245,18 @@ GakuStatus ReleaseHook(void* context, void* target) {
     }
     const auto found = g_hooks.find(target);
     if (found == g_hooks.end()) return GAKU_E_UNAVAILABLE;
-    if (!found->second.enabled && !found->second.owner) return GAKU_E_UNAVAILABLE;
+    if (!found->second.owner && !found->second.quarantined) return GAKU_E_UNAVAILABLE;
     if (found->second.owner != context) return GAKU_E_CONFLICT;
     if (found->second.processLifetime && found->second.owner != &g_hostOwner) return GAKU_E_CONFLICT;
     // Keep trampoline and relay slot alive until process exit: disabling a hook
     // does not prove another thread has returned from its trampoline yet, while
     // clearing ownership allows another plugin to safely reclaim and rebind the slot.
+    if (found->second.enabled && !found->second.processLifetime &&
+        g_exitTeardown.load(std::memory_order_acquire)) {
+        BypassHookLeaseLocked(found->second);
+        ++g_deferredExitReleases;
+        return GAKU_OK;
+    }
     if (found->second.enabled) {
         const auto status = DisableHookTarget(target);
         if (status != MH_OK && status != MH_ERROR_DISABLED) return GAKU_E_INTERNAL;
@@ -1274,7 +1319,11 @@ void RetireOwner(PluginOwner* owner) {
         for (auto& [target, lease] : g_hooks) {
             if (lease.owner != owner) continue;
             if (lease.enabled) ++hooksLeft;
-            if (lease.enabled && !lease.processLifetime && !g_exitTeardown.load(std::memory_order_acquire)) {
+            if (lease.enabled && !lease.processLifetime) {
+                if (g_exitTeardown.load(std::memory_order_acquire)) {
+                    BypassHookLeaseLocked(lease);
+                    continue;
+                }
                 const auto status = DisableHookTarget(target);
                 if (status == MH_OK || status == MH_ERROR_DISABLED) {
                     DisarmHookLeaseLocked(lease);
@@ -1299,7 +1348,7 @@ void RetireOwner(PluginOwner* owner) {
                 if (slot.owner != owner) continue;
                 if (slot.enabled) {
                     ++hooksLeft;
-                    if (!slot.processLifetime && !g_exitTeardown.load(std::memory_order_acquire)) {
+                    if (!slot.processLifetime) {
                         slot.enabled = false;
                         changed = true;
                     }
@@ -1307,10 +1356,10 @@ void RetireOwner(PluginOwner* owner) {
             }
             if (changed) {
                 RebuildSwapChainOrderLocked(ch);
-                shouldDisableTarget = ch.hookEnabled && !ChannelHasEnabledSlotsLocked(ch);
+                shouldDisableTarget = ch.hookEnabled && !ch.deviceGuard && !ChannelHasEnabledSlotsLocked(ch);
             }
             ReleaseSRWLockExclusive(&g_swapChainLock);
-            if (shouldDisableTarget && ch.target) {
+            if (shouldDisableTarget && ch.target && !g_exitTeardown.load(std::memory_order_acquire)) {
                 const auto status = DisableHookTarget(ch.target);
                 if (status == MH_OK || status == MH_ERROR_DISABLED) ch.hookEnabled = false;
             }
@@ -1662,7 +1711,7 @@ GakuStatus AcquireSharedSwapChainHook(
     if (MayBeSwapChainTarget(target)) ProbeSwapChainTargetsOnce();
     std::lock_guard<std::mutex> lock(g_servicesMutex);
     auto* owner = static_cast<PluginOwner*>(context);
-    if (!owner->accepting) return GAKU_E_SHUTTING_DOWN;
+    if (!owner->accepting || g_exitTeardown.load(std::memory_order_acquire)) return GAKU_E_SHUTTING_DOWN;
     size_t swapKindIndex = 0;
     if (!FindSwapChainChannel(target, swapKindIndex)) return GAKU_E_UNAVAILABLE;
     const bool overlayTail = (flags & GAKU_SHARED_SWAPCHAIN_OVERLAY_TAIL) != 0;
@@ -2108,15 +2157,22 @@ void NotifyDiagnosticLogObservers(int32_t logType, int32_t logOption,
 void DisableOwnedHooksForExit() {
     // Close promotion before taking the list snapshot, even when this entry is
     // called without the normal BeginExitTeardown prelude.
-    g_exitTeardown.store(true, std::memory_order_release);
+    BeginExitTeardown();
+    if (g_exitBatchStarted.exchange(true, std::memory_order_acq_rel)) return;
+    size_t deferredReleases = 0;
     std::vector<void*> targets;
     std::vector<size_t> disabledSwapChannels;
     {
         std::lock_guard<std::mutex> lock(g_servicesMutex);
         g_hostOwner.accepting = false;
+        deferredReleases = g_deferredExitReleases;
         targets.reserve(g_hooks.size() + g_swapChannels.size());
-        for (auto& [target, lease] : g_hooks)
-            if (lease.enabled && !lease.processLifetime && !lease.quarantined) targets.push_back(target);
+        disabledSwapChannels.reserve(g_swapChannels.size());
+        for (auto& [target, lease] : g_hooks) {
+            if (!lease.enabled || lease.processLifetime || lease.quarantined) continue;
+            if (lease.owner) BypassHookLeaseLocked(lease);
+            targets.push_back(target);
+        }
         AcquireSRWLockExclusive(&g_swapChainLock);
         for (size_t i = 0; i < g_swapChannels.size(); ++i) {
             auto& ch = g_swapChannels[i];
@@ -2138,7 +2194,14 @@ void DisableOwnedHooksForExit() {
     const auto started = GetTickCount64();
     MH_STATUS status = MH_OK;
     if (!targets.empty()) {
-        status = MH_DisableHooks(targets.data(), static_cast<UINT32>(targets.size()));
+#if defined(GAKULOADER_TEST_SEAMS)
+        if (std::find(targets.begin(), targets.end(), g_hookDisableFailure) != targets.end()) {
+            status = MH_ERROR_MEMORY_PROTECT;
+        } else
+#endif
+        {
+            status = MH_DisableHooks(targets.data(), static_cast<UINT32>(targets.size()));
+        }
     }
     if (status == MH_OK) {
         std::lock_guard<std::mutex> lock(g_servicesMutex);
@@ -2161,9 +2224,9 @@ void DisableOwnedHooksForExit() {
         }
     }
     HostLogInfo("Disabled %zu loader-owned runtime hook leases in %llu ms (status=%d); "
-        "process-lifetime boundaries remain armed; foreign hooks untouched",
+        "process-lifetime boundaries remain armed; foreign hooks untouched; deferred_releases=%zu swap_channels=%zu",
         targets.size(), static_cast<unsigned long long>(GetTickCount64() - started),
-        static_cast<int>(status));
+        static_cast<int>(status), deferredReleases, disabledSwapChannels.size());
 }
 bool CanShutdownOnCurrentThread() {
     const DWORD thread = g_mainThreadId.load(std::memory_order_acquire);
@@ -2240,6 +2303,7 @@ bool IsDefaultAuxiliaryDll(const std::wstring& filename) {
     static constexpr const wchar_t* kDefaultAuxiliaryDlls[] = {
         L"GakuBurstBridge.dll",
         L"GakuMotion.VmdImporter.Native.dll",
+        L"openxr_loader.dll", // VRify cannot declare its helper when disabled
     };
     for (const wchar_t* aux : kDefaultAuxiliaryDlls) {
         if (_wcsicmp(filename.c_str(), aux) == 0) return true;
@@ -2276,6 +2340,30 @@ void PrependPluginsLibsToPath(const std::filesystem::path& pluginsPath) {
         HostLogInfo("Prepended auxiliary library directory to PATH: %ls", libsDir.c_str());
     } else {
         HostLogWarn("Failed to prepend %ls to PATH (Win32=%lu)", libsDir.c_str(), GetLastError());
+    }
+}
+
+void ArmGameDeviceProtection() {
+    // Before plugin activation, outside DllMain. Even when no plugin subscribes,
+    // the shared root still forwards to the original with an empty slot list.
+    if (!GetModuleHandleW(L"d3d11.dll")) {
+        LogWarn("[GameD3D11] D3D11 not loaded at startup");
+        return;
+    }
+    ProbeSwapChainTargetsOnce();
+    for (auto kind : {SwapChainKind::Present, SwapChainKind::Present1}) {
+        const auto index = static_cast<size_t>(kind);
+        bool ok = false;
+        {
+            std::lock_guard lock(g_servicesMutex);
+            if (g_shutdownRequested || g_exitTeardown) return;
+            auto& ch = g_swapChannels[index];
+            if (ch.target && EnsureSwapChainHookLocked(index) == GAKU_OK) {
+                if (!ch.hookEnabled) ch.hookEnabled = MH_EnableHook(ch.target) == MH_OK;
+                ok = ch.deviceGuard = ch.hookEnabled;
+            }
+        }
+        LogInfo("[GameD3D11] %s root armed=%d", kind == SwapChainKind::Present ? "Present" : "Present1", int(ok));
     }
 }
 
@@ -2330,6 +2418,7 @@ void ActivatePlugins() {
     }
     std::sort(paths.begin(), paths.end());
     g_pluginFiles.clear();
+    g_rejectedPluginFiles.clear();
     for (const auto& path : paths) g_pluginFiles.push_back(path.filename().wstring());
     PublishDesktopHostSnapshot();
     PrependPluginsLibsToPath(pluginsPath);
@@ -2356,13 +2445,18 @@ void ActivatePlugins() {
             continue;
         }
         HMODULE module = LoadLibraryExW(path.c_str(), nullptr, LOAD_WITH_ALTERED_SEARCH_PATH);
-        if (!module) { HostLogError("Cannot load %ls (Win32=%lu)", filename.c_str(), GetLastError()); continue; }
+        if (!module) {
+            HostLogError("Cannot load %ls (Win32=%lu)", filename.c_str(), GetLastError());
+            g_rejectedPluginFiles.push_back(filename);
+            continue;
+        }
         const auto query = reinterpret_cast<FnGakuPlugin_Query>(GetProcAddress(module, "GakuPlugin_Query"));
         if (!query) {
             // ABI reset: pre-reset builds (GmlPlugin_Query / GakumasPlugin_*) are
             // never probed or called. Recompile is the only supported migration.
             HostLogError("Rejected %ls: no GakuPlugin_Query export. Rebuild it against GakuPlugin.h; "
                 "the GML v1 and legacy entry points are retired.", filename.c_str());
+            g_rejectedPluginFiles.push_back(filename);
             FreeLibrary(module); continue;
         }
         LoadedPlugin plugin;
@@ -2373,6 +2467,7 @@ void ActivatePlugins() {
             plugin.descriptor.structSize != sizeof(plugin.descriptor) || !plugin.descriptor.id ||
             !plugin.descriptor.id[0] || !plugin.descriptor.name || !plugin.descriptor.activate) {
             HostLogError("Rejected incompatible GakuPlugin descriptor from %ls (status=%d)", filename.c_str(), status);
+            g_rejectedPluginFiles.push_back(filename);
             FreeLibrary(module); continue;
         }
         plugin.id = plugin.descriptor.id;
@@ -2384,6 +2479,7 @@ void ActivatePlugins() {
             [&](const auto& owner) { return owner->id == plugin.id; });
         if (duplicateInCandidates || duplicateInOwners) {
             HostLogError("Duplicate plugin id %s; skipping %ls", plugin.id.c_str(), filename.c_str());
+            g_rejectedPluginFiles.push_back(filename);
             FreeLibrary(module); continue;
         }
         const auto queryRole = reinterpret_cast<FnGakuPlugin_QueryRole>(
@@ -2827,6 +2923,13 @@ const std::vector<LoadedPlugin>& GetLoadedPlugins() { return g_plugins; }
 void SetHookEnableObserverForTest(void (*observer)(uint32_t)) { g_hookEnableObserver = observer; }
 void FailHookEnableForTest(uint32_t index) { g_hookEnableFailure = index; }
 void FailHookDisableForTest(void* target) { g_hookDisableFailure = target; }
+void SetPresentHookTargetForTest(void* target) {
+    std::call_once(g_swapChainProbeOnce, [target] {
+        AcquireSRWLockExclusive(&g_swapChainLock);
+        g_swapChannels[static_cast<size_t>(SwapChainKind::Present)].target = target;
+        ReleaseSRWLockExclusive(&g_swapChainLock);
+    });
+}
 void SetActorEntryRegisterObserverForTest(void (*observer)()) { g_actorEntryRegisterObserver = observer; }
 void RetireOwnerForTest(void* owner) { RetireOwner(static_cast<PluginOwner*>(owner)); }
 void DisableHotkeyPollerForTest() { g_hotkeyPollerDisabled.store(true, std::memory_order_release); }

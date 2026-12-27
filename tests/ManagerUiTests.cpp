@@ -2,10 +2,12 @@
 // WARP desktop. Hooks only observe widget rectangles; no manager state setters.
 #include "DesktopUi.hpp"
 #include "Host.hpp"
+#include "ManagerStrings.hpp"
 #include "Hotkeys.hpp"
 #include "LanguageSettings.hpp"
 #include "WebView2Ui.hpp"
 #include "LoaderVersion.h"
+#include "LoaderUpdate.hpp"
 #include "GakuWebPanel.h"
 #include <windows.h>
 #include <d3d11.h>
@@ -38,6 +40,7 @@ std::atomic_uint clipboardSeq{1};
 std::atomic_uint cpuFrames{0}, presentedFrames{0}, completedInput{0}, screenshots{0};
 std::atomic<float> rasterSize{0}, bitmapScale{0}, background{0};
 std::atomic_bool callbackGateBusy{false};
+std::atomic_int vrSession{1};
 std::atomic_bool includeWebPlugins{false};
 std::atomic<double> spinnerTime{0};
 unsigned nextInput = 0;
@@ -234,7 +237,10 @@ bool SnapshotDesktopHost(DesktopHostSnapshot& output) {
         output.plugins.push_back({"test.webrelative", "Relative web plugin", "1.0", true, true, false, true});
         output.plugins.push_back({"test.webbadhost", "Bad host web plugin", "1.0", true, true, false, true});
     }
-    output.pluginFiles = {L"test-ready.dll"};
+    output.pluginFiles = {L"test-ready.dll", L"GakuVRify.dll"};
+    if (vrSession == 1) output.plugins[2].dllFilename = "GakuVRify.dll";
+    output.rejectedPluginFiles.clear();
+    if (vrSession == 2) output.rejectedPluginFiles.push_back(L"GakuVRify.dll");
     output.runtimeReady = false; output.shuttingDown = false; output.activated = true;
     return true;
 }
@@ -335,7 +341,18 @@ GakuStatus QueryWebPanelService(const char* id, GakuWebPanelServiceV1* output) {
 int main(int argc, char** argv) {
     using namespace GakuLoader;
     try {
-        evidenceRoot = argc == 2 ? std::filesystem::path(argv[1]) : std::filesystem::path("build") / "manager-ui-tests";
+        using LoaderUpdate::Compare;
+        using LoaderUpdate::State;
+        constexpr auto sample = R"({"tag_name":"v1.10.0","draft":false,"prerelease":false})";
+        Check(Compare(sample, "1.9.9").state == State::Available, "numeric release comparison");
+        Check(Compare(sample, "1.10.0").state == State::Current, "same release");
+        Check(Compare(sample, "2.0.0").state == State::Ahead, "local build ahead");
+        Check(Compare("{}").state == State::Failed && Compare("invalid").state == State::Failed &&
+            Compare(R"({"tag_name":"v2.0.0","draft":false,"prerelease":true})").state == State::Failed &&
+            Compare(R"({"tag_name":"bad","draft":false,"prerelease":false})").state == State::Failed,
+            "invalid release response");
+        const bool live = argc == 3 && std::string(argv[2]) == "--live-loader-release";
+        evidenceRoot = (argc == 2 || live) ? std::filesystem::path(argv[1]) : std::filesystem::path("build") / "manager-ui-tests";
         evidenceRoot = std::filesystem::absolute(evidenceRoot) / std::to_wstring(GetCurrentProcessId());
         std::filesystem::create_directories(evidenceRoot);
         configPath = evidenceRoot / "gakuloader.ini";
@@ -398,7 +415,15 @@ int main(int argc, char** argv) {
         }
         Check(rasterSize == 18 && bitmapScale == 1.0f, "initial font rasterization");
         Screenshot("plugin-list-dark.bmp");
+        Check(HasFresh("footer.CheckLoader"), "loader update button missing");
 
+        if (live) {
+            Click("footer.CheckLoader");
+            Wait([] { return HasFresh("footer.ReleaseResult") && !HasFresh("footer.ReleaseResult", ""); },
+                "no valid stable release returned");
+            Screenshot("loader-release.bmp");
+            Click("nav.Manager"); // dismiss popup
+        }
         Click("pluginRow.test.ready");
         Wait([] { return HasFresh("pluginRow.test.ready", "selected") && HasFresh("details.Card", "test.ready"); },
             "clicking pluginRow.test.ready did not select details.Card");
@@ -481,6 +506,23 @@ int main(int argc, char** argv) {
         Screenshot("appearance-light-150.bmp");
 
         SelectTab("Settings");
+        const auto vrState = [](ManagerStrings::Key status) {
+            return HasFresh("settings.VRifyState", ManagerStrings::Text(status));
+        };
+        using VrKey = ManagerStrings::Key;
+        Wait([&] { return vrState(VrKey::VrLoaded); }, "VR state should start loaded");
+        Click("settings.VRify");
+        Wait([&] { return Config(L"plugins", L"GakuVRify.dll") == L"false" &&
+            vrState(VrKey::VrPendingOff); }, "VR changes must wait for restart");
+        vrSession = 0; // next start, no descriptor
+        Wait([&] { return vrState(VrKey::VrUnloaded); }, "disabled VR must remain visible");
+        Click("settings.VRify");
+        Wait([&] { return Config(L"plugins", L"GakuVRify.dll") == L"true" &&
+            vrState(VrKey::VrPendingOn); }, "re-enable VR for next launch");
+        vrSession = 2;
+        Wait([&] { return vrState(VrKey::VrRetry); }, "failed VR must not appear active");
+        vrSession = 1;
+        Wait([&] { return vrState(VrKey::VrLoaded); }, "loaded after restart");
         Click("settings.Console");
         Wait([] { return Config(L"host", L"console") == L"true"; }, "Console checkbox did not save next-start configuration");
         Click("settings.Trace");
