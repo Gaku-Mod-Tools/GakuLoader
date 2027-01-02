@@ -169,3 +169,9 @@ GakuLoader 公共 C-ABI SDK 单独采用 MIT License。第三方插件可以自�
 - [热键系统](wiki/Hotkeys.md)：全局按键检测与冲突仲裁
 - [源码构建深入](wiki/Building.md)：编译参数、工具集兼容性与测试流程
 - [常见问题与排障](wiki/Troubleshooting.md)：日志分析、退出看门狗与常见报错
+
+### DMM 单次 RenderDoc 调试
+
+游戏退出后，在 GakuDebugger 源码目录运行 `python -B rdc.py arm "游戏目录\GakuLoader"`，再通过 DMM 启动。Loader 在 D3D11 设备创建前消费 `PluginData/GakuDebugger/capture.once`，仅加载同目录中哈希匹配的官方 RenderDoc 1.47 x64。未请求抓帧时跳过加载，校验失败继续正常启动。此开关仅对一次启动生效，退出后无需手动关闭。
+
+进入场景后由 GakuDebugger 0.4.1 请求抓帧，RDC 位于 `Captures/GakuRenderProbe`。使用 GakuDLSS 时需 0.5.14 的输出写回支持。只回放自己产生的可信文件。

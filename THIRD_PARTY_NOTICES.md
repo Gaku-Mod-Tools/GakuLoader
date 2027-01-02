@@ -18,3 +18,8 @@ Vendor directories are ordinary tracked files; no submodule initialization or ne
 The ImGui/MinHook recorded bases come from source-project gitlinks; the supplied local directories were patched copies, not separately authenticated upstream checkouts.
 The WebView2 and nlohmann/json provenance records instead bind the selected bytes to immutable upstream package/raw-file URLs and SHA256 comparisons.
 Per-file hashes freeze the actual selected source and the one selected binary. No independent ownership attestation is implied.
+
+## RenderDoc early capture
+
+- GakuDebugger Contributors, MIT, [GakuDebugger](https://github.com/54yq/GakuDebugger) local commit 0aa439a, src/render/bootstrap.inl. Adapted as src/EarlyCapture.hpp to use the host root and the verified module handle. See LICENSES/GakuDebugger-MIT.txt.
+- Baldur Karlsson, [RenderDoc v1.39 application header](https://github.com/baldurk/renderdoc/blob/v1.39/renderdoc/api/app/renderdoc_app.h), MIT. Unmodified src/renderdoc_app.h includes the full license. The optional official RenderDoc 1.47 x64 runtime is installed separately by the user and is not bundled.

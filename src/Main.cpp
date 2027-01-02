@@ -16,6 +16,7 @@
 #include "DesktopUi.hpp"
 #include "HostConfig.hpp"
 #include "UpdateStaging.hpp"
+#include "EarlyCapture.hpp"
 
 namespace {
 
@@ -97,6 +98,7 @@ DWORD WINAPI LoaderStartupThread(LPVOID) {
         }
     }
     try {
+        GakuLoader::EarlyCapture::Start(localRoot);
         GakuLoader::Initialize(gameRoot, localRoot);
         ApplyPreLoadStagedUpdates(gameRoot, localRoot);
         // Arm the pre-Vuplex startup boundary and exit guard before
